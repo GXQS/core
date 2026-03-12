@@ -124,7 +124,7 @@ func TestConsensusRoundHappyPath(t *testing.T) {
 			ValidatorAddress: addr,
 			BlockID:          blockID,
 			Height:           height,
-			Round:             round,
+			Round:            round,
 		}
 		s, _ := mldsa.Sign(priv, vote.VotePayload())
 		return &consensus.PreVoteMsg{
@@ -170,7 +170,7 @@ func TestConsensusRoundHappyPath(t *testing.T) {
 			ValidatorAddress: addr,
 			BlockID:          blockID,
 			Height:           height,
-			Round:             round,
+			Round:            round,
 		}
 		s, _ := mldsa.Sign(priv, vote.VotePayload())
 		return &consensus.PreCommitMsg{

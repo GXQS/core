@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"time"
 
 	"github.com/gxqs/core/crypto/hash"
 	"github.com/gxqs/core/crypto/mldsa"
@@ -36,10 +37,10 @@ type KeyBundle struct {
 
 // Wallet is a GXQS smart wallet.
 type Wallet struct {
-	address  types.Address
-	keys     *KeyBundle
-	chainID  types.ChainID
-	nonce    uint64
+	address   types.Address
+	keys      *KeyBundle
+	chainID   types.ChainID
+	nonce     uint64
 	guardians []Guardian
 	threshold int
 }
@@ -151,14 +152,26 @@ func GenerateFromSeed(chainID types.ChainID, seed []byte) (*Wallet, error) {
 // Address returns the wallet's GXQS address.
 func (w *Wallet) Address() types.Address { return w.address }
 
-// MLDSAPublicKey returns the raw ML-DSA-65 public key bytes.
-func (w *Wallet) MLDSAPublicKey() []byte { return w.keys.Signing.Public[:] }
+// MLDSAPublicKey returns a copy of the raw ML-DSA-65 public key bytes.
+func (w *Wallet) MLDSAPublicKey() []byte {
+	pk := make([]byte, len(w.keys.Signing.Public))
+	copy(pk, w.keys.Signing.Public[:])
+	return pk
+}
 
-// MLKEMEncapsulationKey returns the raw ML-KEM-768 encapsulation key bytes.
-func (w *Wallet) MLKEMEncapsulationKey() []byte { return w.keys.Encryption.Encapsulation[:] }
+// MLKEMEncapsulationKey returns a copy of the raw ML-KEM-768 encapsulation key bytes.
+func (w *Wallet) MLKEMEncapsulationKey() []byte {
+	pk := make([]byte, len(w.keys.Encryption.Encapsulation))
+	copy(pk, w.keys.Encryption.Encapsulation[:])
+	return pk
+}
 
-// SLHDSAPublicKey returns the raw SLH-DSA public key bytes.
-func (w *Wallet) SLHDSAPublicKey() []byte { return w.keys.Archival.Public }
+// SLHDSAPublicKey returns a copy of the raw SLH-DSA public key bytes.
+func (w *Wallet) SLHDSAPublicKey() []byte {
+	pk := make([]byte, len(w.keys.Archival.Public))
+	copy(pk, w.keys.Archival.Public)
+	return pk
+}
 
 // Nonce returns the current transaction nonce for the wallet.
 func (w *Wallet) Nonce() uint64 { return w.nonce }
@@ -167,10 +180,13 @@ func (w *Wallet) Nonce() uint64 { return w.nonce }
 func (w *Wallet) IncrementNonce() { w.nonce++ }
 
 // SignTransaction signs a transaction using ML-DSA and returns the modified transaction.
+// It sets tx.From, tx.Nonce, tx.ChainID, and tx.Timestamp before signing so
+// the complete, deterministic payload is covered by the signature.
 func (w *Wallet) SignTransaction(tx *types.Transaction) error {
 	tx.From = w.address
 	tx.Nonce = w.nonce
 	tx.ChainID = w.chainID
+	tx.Timestamp = time.Now().UnixMilli()
 
 	payload := tx.SigningPayload()
 	sig, err := mldsa.Sign(&w.keys.Signing.Private, payload)
@@ -215,37 +231,68 @@ func VerifyTransaction(tx *types.Transaction) error {
 
 // SetGuardians configures social recovery with a guardian list and threshold.
 // threshold is the minimum total Weight required to authorise key recovery.
+// Each guardian must have a positive Weight, a unique Address, and a valid
+// ML-DSA public key. A defensive copy of the slice is stored so that later
+// external mutations cannot alter the wallet's recovery policy.
 func (w *Wallet) SetGuardians(guardians []Guardian, threshold int) error {
 	if threshold <= 0 {
 		return errors.New("wallet: recovery threshold must be positive")
 	}
+
+	seen := make(map[types.Address]struct{}, len(guardians))
+	validated := make([]Guardian, 0, len(guardians))
 	totalWeight := 0
-	for _, g := range guardians {
+
+	for i, g := range guardians {
+		if g.Weight <= 0 {
+			return fmt.Errorf("wallet: guardian at index %d has non-positive weight %d", i, g.Weight)
+		}
+		if len(g.MLDSAPublicKey) != mldsa.PublicKeySize {
+			return fmt.Errorf("wallet: guardian at index %d has invalid ML-DSA public key length %d (want %d)",
+				i, len(g.MLDSAPublicKey), mldsa.PublicKeySize)
+		}
+		if _, dup := seen[g.Address]; dup {
+			return fmt.Errorf("wallet: duplicate guardian address at index %d", i)
+		}
+		seen[g.Address] = struct{}{}
 		totalWeight += g.Weight
+		// Defensive copy of the public key bytes.
+		pubKeyCopy := make([]byte, len(g.MLDSAPublicKey))
+		copy(pubKeyCopy, g.MLDSAPublicKey)
+		validated = append(validated, Guardian{
+			Address:        g.Address,
+			MLDSAPublicKey: pubKeyCopy,
+			Weight:         g.Weight,
+		})
 	}
+
 	if threshold > totalWeight {
 		return fmt.Errorf("wallet: threshold %d exceeds total guardian weight %d",
 			threshold, totalWeight)
 	}
-	w.guardians = guardians
+	w.guardians = validated
 	w.threshold = threshold
 	return nil
 }
 
 // RecoveryPayload returns the bytes that guardians sign to approve key recovery.
-// newPubKey is the ML-DSA public key of the replacement wallet.
-func RecoveryPayload(oldAddr types.Address, newPubKey []byte) []byte {
-	buf := make([]byte, types.AddressSize+len(newPubKey)+8)
-	copy(buf, oldAddr[:])
-	copy(buf[types.AddressSize:], newPubKey)
-	binary.BigEndian.PutUint64(buf[types.AddressSize+len(newPubKey):], 0xDEADBEEFCAFEBABE)
-	return buf
+// The payload is SHA3-256("gxqs-recovery" || chainID || old_addr || new_pub_key),
+// providing unambiguous domain separation and chain binding.
+func RecoveryPayload(chainID types.ChainID, oldAddr types.Address, newPubKey []byte) []byte {
+	const domain = "gxqs-recovery"
+	chainIDBuf := make([]byte, 8)
+	binary.BigEndian.PutUint64(chainIDBuf, uint64(chainID))
+	raw := append([]byte(domain), chainIDBuf...)
+	raw = append(raw, oldAddr[:]...)
+	raw = append(raw, newPubKey...)
+	d := hash.SHA3256(raw)
+	return d[:]
 }
 
 // VerifyRecovery checks that enough guardian signatures are present to
 // authorise a wallet recovery operation.
 func (w *Wallet) VerifyRecovery(newPubKey []byte, guardianSigs map[types.Address][]byte) error {
-	payload := RecoveryPayload(w.address, newPubKey)
+	payload := RecoveryPayload(w.chainID, w.address, newPubKey)
 	var collectedWeight int
 
 	for addr, sig := range guardianSigs {
@@ -303,7 +350,6 @@ type TxInput struct {
 	Data     []byte
 }
 
-
 // BuildAndSign builds a Transaction from TxInput, signs it with ML-DSA, and
 // advances the wallet nonce.
 func (w *Wallet) BuildAndSign(inp *TxInput) (*types.Transaction, error) {
@@ -334,6 +380,7 @@ func (w *Wallet) SignBytes(data []byte) ([]byte, error) {
 func (w *Wallet) MLKEMEncapsulationKeyObj() *mlkem.EncapsulationKey {
 	return &w.keys.Encryption.Encapsulation
 }
+
 type shakeReader struct {
 	buf    []byte
 	offset int

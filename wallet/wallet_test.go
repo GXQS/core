@@ -110,7 +110,8 @@ func TestSocialRecovery(t *testing.T) {
 	newPubKey := replacement.MLDSAPublicKey()
 
 	// Have two guardians sign the recovery payload.
-	payload := wallet.RecoveryPayload(victim.Address(), newPubKey)
+	// RecoveryPayload now includes chainID for domain separation.
+	payload := wallet.RecoveryPayload(1, victim.Address(), newPubKey)
 	sig1, err := g1.SignBytes(payload)
 	if err != nil {
 		t.Fatalf("g1 sign: %v", err)

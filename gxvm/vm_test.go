@@ -98,31 +98,31 @@ func TestStackStorage(t *testing.T) {
 }
 
 func TestConditionalJump(t *testing.T) {
-// JUMPI pops cond first (top of stack), then dest.
-// Layout (each PUSH = 1 opcode + 8 bytes = 9 bytes total):
-//   0..8:  PUSH 28  (dest)
-//   9..17: PUSH 1   (cond = truthy)
-//   18:    JUMPI    → cond=pop()=1, dest=pop()=28 → jump to 28
-//   19..27: PUSH 999 (should be skipped because we jump over it)
-//   28:    HALT
-code := []byte{
-byte(gxvm.OpPUSH), 0, 0, 0, 0, 0, 0, 0, 28,         // push dest=28
-byte(gxvm.OpPUSH), 0, 0, 0, 0, 0, 0, 0, 1,           // push cond=1
-byte(gxvm.OpJUMPI),                                    // jump to 28 if cond != 0
-byte(gxvm.OpPUSH), 0, 0, 0, 0, 0, 0, 0x03, 0xe7,     // push 999 (should be skipped)
-byte(gxvm.OpHALT),                                     // offset 28
+	// JUMPI pops cond first (top of stack), then dest.
+	// Layout (each PUSH = 1 opcode + 8 bytes = 9 bytes total):
+	//
+	//	0..8:  PUSH 28  (dest)
+	//	9..17: PUSH 1   (cond = truthy)
+	//	18:    JUMPI    → cond=pop()=1, dest=pop()=28 → jump to 28
+	//	19..27: PUSH 999 (should be skipped because we jump over it)
+	//	28:    HALT
+	code := []byte{
+		byte(gxvm.OpPUSH), 0, 0, 0, 0, 0, 0, 0, 28, // push dest=28
+		byte(gxvm.OpPUSH), 0, 0, 0, 0, 0, 0, 0, 1, // push cond=1
+		byte(gxvm.OpJUMPI),                              // jump to 28 if cond != 0
+		byte(gxvm.OpPUSH), 0, 0, 0, 0, 0, 0, 0x03, 0xe7, // push 999 (should be skipped)
+		byte(gxvm.OpHALT), // offset 28
+	}
+	vm := gxvm.NewVM(code, nil, baseCtx())
+	result := vm.Execute()
+	if !result.Success {
+		t.Fatalf("expected success: %v", result.Error)
+	}
+	// JUMPI jumped over PUSH 999, so stack is empty at HALT → return value 0.
+	if result.ReturnValue == 999 {
+		t.Fatal("JUMPI did not skip the PUSH 999 instruction")
+	}
 }
-vm := gxvm.NewVM(code, nil, baseCtx())
-result := vm.Execute()
-if !result.Success {
-t.Fatalf("expected success: %v", result.Error)
-}
-// JUMPI jumped over PUSH 999, so stack is empty at HALT → return value 0.
-if result.ReturnValue == 999 {
-t.Fatal("JUMPI did not skip the PUSH 999 instruction")
-}
-}
-
 
 func TestVRFDeterminism(t *testing.T) {
 	// Two executions with same entropy should produce same VRF value.

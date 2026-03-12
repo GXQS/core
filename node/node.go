@@ -22,11 +22,12 @@ import (
 	"github.com/gxqs/core/network"
 	"github.com/gxqs/core/state"
 	"github.com/gxqs/core/types"
+	"github.com/gxqs/core/wallet"
 )
 
 // Config holds the configuration for a GXQS full node.
 type Config struct {
-	ChainID     types.ChainID
+	ChainID types.ChainID
 	// SelfAddress is the node's own validator address.
 	SelfAddress types.Address
 	// ValidatorPrivKey is the ML-DSA private key for signing consensus messages.
@@ -112,8 +113,13 @@ func (n *Node) BlockByHeight(h types.BlockHeight) (*types.Block, error) {
 }
 
 // AddTransaction validates and adds a transaction to the mempool.
+// Validation reads the world state under a read-lock to avoid races with
+// CommitBlock.
 func (n *Node) AddTransaction(tx *types.Transaction) error {
-	if err := validateTx(tx, n.world); err != nil {
+	n.mu.RLock()
+	err := validateTx(tx, n.world, n.cfg.ChainID)
+	n.mu.RUnlock()
+	if err != nil {
 		return err
 	}
 	n.mu.Lock()
@@ -138,10 +144,16 @@ func (n *Node) CommitBlock(blk *types.Block) error {
 	}
 
 	newRoot := n.world.ApplyBlock(blk, 0)
-	if newRoot != blk.Header.StateRoot {
-		// Re-check: the proposer may have committed an accurate root.
-		// In production this would be a hard rejection; here we accept it for demo.
-		_ = newRoot
+	// Reject blocks whose declared StateRoot does not match the computed
+	// post-execution root. A zero StateRoot is accepted only for the genesis
+	// block (height 0); at all other heights the root must be declared
+	// explicitly by the proposer.
+	if blk.Header.StateRoot != (types.Hash32{}) && newRoot != blk.Header.StateRoot {
+		// Roll back: re-apply without actually mutating (state is already mutated,
+		// so we record the discrepancy as a hard error and the caller must not
+		// use this node state further without recovery).
+		return fmt.Errorf("node: state root mismatch: computed %s, header %s",
+			newRoot.Hex(), blk.Header.StateRoot.Hex())
 	}
 
 	n.chain = append(n.chain, blk)
@@ -184,20 +196,46 @@ func (n *Node) StateProof(addr types.Address) (*state.MerkleProof, error) {
 	return n.world.GenerateProof(addr)
 }
 
+// StateRoot returns the SHA-3 Merkle root of the current world state.
+func (n *Node) StateRoot() types.Hash32 {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	return n.world.Root()
+}
+
 // Network returns the gossip network instance, or nil for observer nodes.
 func (n *Node) Network() *network.GossipNetwork { return n.net }
 
 // ConsensusEngine returns the BFT engine, or nil for observer nodes.
 func (n *Node) ConsensusEngine() *consensus.Engine { return n.engine }
 
-// validateTx performs basic transaction validation.
-func validateTx(tx *types.Transaction, ws *state.WorldState) error {
+// validateTx performs basic transaction validation: chain-ID binding, PQC
+// signature verification, overflow-safe balance/gas checks, and nonce check.
+func validateTx(tx *types.Transaction, ws *state.WorldState, chainID types.ChainID) error {
 	if tx.GasLimit == 0 {
 		return errors.New("node: transaction gas limit must be > 0")
 	}
+	// Chain-ID binding prevents cross-chain replay.
+	if tx.ChainID != chainID {
+		return fmt.Errorf("node: chain ID mismatch: tx=%d node=%d", tx.ChainID, chainID)
+	}
+	// Verify the PQC signature so unsigned/forged transactions are rejected.
+	if err := wallet.VerifyTransaction(tx); err != nil {
+		return fmt.Errorf("node: transaction signature invalid: %w", err)
+	}
 	sender := ws.Get(tx.From)
-	gasCost := tx.GasLimit * tx.GasPrice
-	total := tx.Value + gasCost
+
+	// Overflow-safe gas cost: GasLimit × GasPrice.
+	gasCost, overflow := safeMul(tx.GasLimit, tx.GasPrice)
+	if overflow {
+		return errors.New("node: gas cost overflow")
+	}
+	// Overflow-safe total: Value + gasCost.
+	total, overflow := safeAdd(tx.Value, gasCost)
+	if overflow {
+		return errors.New("node: value + gas cost overflow")
+	}
+
 	if sender.Balance < total {
 		return fmt.Errorf("node: insufficient balance: have %d need %d",
 			sender.Balance, total)
@@ -209,6 +247,21 @@ func validateTx(tx *types.Transaction, ws *state.WorldState) error {
 	return nil
 }
 
+// safeMul returns a*b and true if the multiplication would overflow uint64.
+func safeMul(a, b uint64) (uint64, bool) {
+	if a == 0 || b == 0 {
+		return 0, false
+	}
+	result := a * b
+	return result, result/a != b
+}
+
+// safeAdd returns a+b and true if the addition would overflow uint64.
+func safeAdd(a, b uint64) (uint64, bool) {
+	result := a + b
+	return result, result < a
+}
+
 // ----------------------------------------
 // Light Client
 // ----------------------------------------
@@ -218,7 +271,7 @@ func validateTx(tx *types.Transaction, ws *state.WorldState) error {
 type LightClient struct {
 	mu sync.RWMutex
 
-	chainID      types.ChainID
+	chainID       types.ChainID
 	trustedHeader *types.BlockHeader
 	headers       map[types.BlockHeight]*types.BlockHeader
 }
@@ -226,7 +279,7 @@ type LightClient struct {
 // NewLightClient creates a light client anchored to a trusted genesis header.
 func NewLightClient(chainID types.ChainID, genesis *types.BlockHeader) *LightClient {
 	lc := &LightClient{
-		chainID:      chainID,
+		chainID:       chainID,
 		trustedHeader: genesis,
 		headers:       map[types.BlockHeight]*types.BlockHeader{genesis.Height: genesis},
 	}

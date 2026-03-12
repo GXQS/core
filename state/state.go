@@ -219,7 +219,14 @@ func buildProofPath(leaves []hash.Digest32, leafIdx int) ([]hash.Digest32, []uin
 }
 
 // VerifyProof verifies a Merkle proof against the given root.
+// Returns false for nil or malformed proofs (mismatched Path/Indices lengths).
 func VerifyProof(root hash.Digest32, proof *MerkleProof) bool {
+	if proof == nil {
+		return false
+	}
+	if len(proof.Path) != len(proof.Indices) {
+		return false
+	}
 	cur := proof.Leaf
 	for i, sibling := range proof.Path {
 		if proof.Indices[i] == 0 {
@@ -234,13 +241,31 @@ func VerifyProof(root hash.Digest32, proof *MerkleProof) bool {
 // ApplyBlock applies all transactions in a block to the world state and
 // returns the new state root. Basic transfer semantics are applied:
 // deduct gas + value from sender, credit value to recipient.
+//
+// gasPrice is the block-wide minimum gas price; if non-zero it overrides
+// tx.GasPrice so that blocks can enforce a floor price.
 func (ws *WorldState) ApplyBlock(blk *types.Block, gasPrice uint64) hash.Digest32 {
 	for _, tx := range blk.Transactions {
 		sender := ws.Get(tx.From)
 		recipient := ws.Get(tx.To)
 
-		gasCost := tx.GasLimit * tx.GasPrice
-		total := tx.Value + gasCost
+		// Determine effective gas price.
+		effectiveGasPrice := tx.GasPrice
+		if gasPrice != 0 {
+			effectiveGasPrice = gasPrice
+		}
+
+		// Overflow-safe gas cost: GasLimit × effectiveGasPrice
+		gasCost, overflow := safeMul(tx.GasLimit, effectiveGasPrice)
+		if overflow {
+			continue // crafted tx — skip
+		}
+		// Overflow-safe total: Value + gasCost
+		total, overflow := safeAdd(tx.Value, gasCost)
+		if overflow {
+			continue // crafted tx — skip
+		}
+
 		if sender.Balance < total {
 			// Skip transactions the sender cannot afford.
 			continue
@@ -258,4 +283,19 @@ func (ws *WorldState) ApplyBlock(blk *types.Block, gasPrice uint64) hash.Digest3
 		ws.Set(tx.To, recipient)
 	}
 	return ws.Root()
+}
+
+// safeMul returns a*b and true if the multiplication overflows uint64.
+func safeMul(a, b uint64) (uint64, bool) {
+	if a == 0 || b == 0 {
+		return 0, false
+	}
+	result := a * b
+	return result, result/a != b
+}
+
+// safeAdd returns a+b and true if the addition overflows uint64.
+func safeAdd(a, b uint64) (uint64, bool) {
+	result := a + b
+	return result, result < a
 }

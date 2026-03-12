@@ -18,8 +18,8 @@ func buildNodeConfig(t *testing.T, seed byte) node.Config {
 	}
 	addr := types.DeriveAddress(kp.Public[:])
 	return node.Config{
-		ChainID:     1,
-		SelfAddress: addr,
+		ChainID:          1,
+		SelfAddress:      addr,
 		ValidatorPrivKey: &kp.Private,
 		ValidatorPubKey:  &kp.Public,
 		InitialValidators: []*types.Validator{
@@ -64,10 +64,8 @@ func TestNodeAddTransaction(t *testing.T) {
 	sender := types.Address{0xAB}
 	recipient := types.Address{0xCD}
 
-	// Inject balance directly (in production this would be via genesis state).
-	// We use AccountState to pre-fund.
-	// Since we can't reach the private world state from the node directly,
-	// we test with a zero-balance sender (should fail validation).
+	// Build an unsigned transaction. validateTx now verifies the PQC signature,
+	// so an unsigned transaction must be rejected regardless of balance.
 	tx := &types.Transaction{
 		ChainID:  1,
 		Nonce:    0,
@@ -78,9 +76,9 @@ func TestNodeAddTransaction(t *testing.T) {
 		GasPrice: 0,
 	}
 
-	// Sender has no balance, so AddTransaction should fail.
+	// No signature → AddTransaction must fail.
 	if err := n.AddTransaction(tx); err == nil {
-		t.Fatal("expected error for underfunded sender")
+		t.Fatal("expected error for unsigned transaction")
 	}
 }
 

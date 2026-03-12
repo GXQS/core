@@ -97,8 +97,13 @@ func (tx *Transaction) ID() TxID {
 }
 
 // signingPayload serialises the transaction fields covered by the signature.
+// Layout: ChainID(8) || Nonce(8) || From(32) || To(32) || Value(8) ||
+//
+//	GasLimit(8) || GasPrice(8) || Timestamp(8) || Data(variable)
+//
+// = 6 × uint64 + 2 × Address + len(Data)
 func (tx *Transaction) signingPayload() []byte {
-	buf := make([]byte, 8*7+AddressSize*2+len(tx.Data))
+	buf := make([]byte, 8*6+AddressSize*2+len(tx.Data))
 	off := 0
 	binary.BigEndian.PutUint64(buf[off:], uint64(tx.ChainID))
 	off += 8

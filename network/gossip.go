@@ -25,7 +25,7 @@ import (
 type MessageType uint8
 
 const (
-	MsgTypeProposal   MessageType = iota + 1
+	MsgTypeProposal MessageType = iota + 1
 	MsgTypePreVote
 	MsgTypePreCommit
 	MsgTypeTransaction
@@ -99,8 +99,8 @@ type GossipNetwork struct {
 	handlers map[MessageType][]MessageHandler
 
 	// seen tracks recently-received envelope IDs to suppress duplicates.
-	seen     map[hash.Digest32]time.Time
-	seenTTL  time.Duration
+	seen    map[hash.Digest32]time.Time
+	seenTTL time.Duration
 
 	// inbound receives validated envelopes from connected peers.
 	inbound chan *inboundMsg
@@ -187,17 +187,37 @@ func (g *GossipNetwork) Sign(msgType MessageType, payload []byte) (*Envelope, er
 }
 
 // Verify authenticates an Envelope using the sender's registered public key.
-// Returns nil if the envelope is valid.
+//
+// If env.From matches the node's own address, the node's self public key is
+// used. Otherwise, the peer must be registered and its MLDSAPublicKey is used
+// for verification. Envelopes from unknown peers are rejected.
+//
+// Returns nil if the envelope is authentic.
 func (g *GossipNetwork) Verify(env *Envelope) error {
 	if env.Sig.Scheme != types.SchemeMLDSA {
 		return fmt.Errorf("network: unsupported signature scheme %d", env.Sig.Scheme)
 	}
-	if len(env.Sig.PublicKey) != mldsa.PublicKeySize {
-		return errors.New("network: invalid public key length")
+
+	// Resolve the expected public key from the registered peer or self.
+	var pubKeyBytes []byte
+	if env.From == g.selfAddress {
+		pubKeyBytes = g.selfPubKey.Bytes()
+	} else {
+		g.mu.RLock()
+		peer, ok := g.peers[env.From]
+		g.mu.RUnlock()
+		if !ok {
+			return fmt.Errorf("network: unknown peer %s", env.From)
+		}
+		if len(peer.MLDSAPublicKey) != mldsa.PublicKeySize {
+			return errors.New("network: registered peer has invalid ML-DSA public key length")
+		}
+		pubKeyBytes = peer.MLDSAPublicKey
 	}
 
 	var pub mldsa.PublicKey
-	copy(pub[:], env.Sig.PublicKey)
+	copy(pub[:], pubKeyBytes)
+
 	var sig mldsa.Signature
 	if len(env.Sig.Signature) != mldsa.SignatureSize {
 		return errors.New("network: invalid signature length")

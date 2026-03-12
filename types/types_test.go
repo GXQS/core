@@ -109,6 +109,7 @@ func TestValidatorSet(t *testing.T) {
 }
 
 func TestMerkleRoot(t *testing.T) {
+	// Build four transactions with distinct nonces.
 	txs := make([]*types.Transaction, 4)
 	for i := range txs {
 		txs[i] = &types.Transaction{
@@ -117,6 +118,27 @@ func TestMerkleRoot(t *testing.T) {
 			GasLimit: 21000,
 		}
 	}
-	genesis := types.GenesisBlock(1, types.Address{})
-	_ = genesis
+
+	// The TxRoot in a block created from these transactions should be
+	// deterministic: two calls with the same inputs must produce the same root.
+	blk1 := types.NewBlock(types.BlockHeader{ChainID: 1, Height: 1}, txs)
+	blk2 := types.NewBlock(types.BlockHeader{ChainID: 1, Height: 1}, txs)
+
+	if blk1.Header.TxRoot == (types.Hash32{}) {
+		t.Error("TxRoot should not be the zero hash for non-empty tx list")
+	}
+	if blk1.Header.TxRoot != blk2.Header.TxRoot {
+		t.Errorf("TxRoot is non-deterministic: got %s and %s",
+			blk1.Header.TxRoot.Hex(), blk2.Header.TxRoot.Hex())
+	}
+
+	// An empty block should have a non-zero TxRoot (SHA3-256 of "empty").
+	emptyBlk := types.NewBlock(types.BlockHeader{ChainID: 1, Height: 2}, nil)
+	if emptyBlk.Header.TxRoot == (types.Hash32{}) {
+		t.Error("empty TxRoot should not be the zero hash")
+	}
+	// A non-empty TxRoot should differ from the empty TxRoot.
+	if blk1.Header.TxRoot == emptyBlk.Header.TxRoot {
+		t.Error("TxRoot with transactions should differ from empty TxRoot")
+	}
 }

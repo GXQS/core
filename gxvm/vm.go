@@ -30,48 +30,48 @@ type Opcode byte
 // GXVM opcode definitions.
 const (
 	// --- Arithmetic ---
-	OpNOP  Opcode = 0x00
-	OpADD  Opcode = 0x01
-	OpSUB  Opcode = 0x02
-	OpMUL  Opcode = 0x03
-	OpDIV  Opcode = 0x04
-	OpMOD  Opcode = 0x05
-	OpAND  Opcode = 0x06
-	OpOR   Opcode = 0x07
-	OpXOR  Opcode = 0x08
-	OpNOT  Opcode = 0x09
-	OpSHL  Opcode = 0x0A
-	OpSHR  Opcode = 0x0B
-	OpEQ   Opcode = 0x0C
-	OpLT   Opcode = 0x0D
-	OpGT   Opcode = 0x0E
+	OpNOP Opcode = 0x00
+	OpADD Opcode = 0x01
+	OpSUB Opcode = 0x02
+	OpMUL Opcode = 0x03
+	OpDIV Opcode = 0x04
+	OpMOD Opcode = 0x05
+	OpAND Opcode = 0x06
+	OpOR  Opcode = 0x07
+	OpXOR Opcode = 0x08
+	OpNOT Opcode = 0x09
+	OpSHL Opcode = 0x0A
+	OpSHR Opcode = 0x0B
+	OpEQ  Opcode = 0x0C
+	OpLT  Opcode = 0x0D
+	OpGT  Opcode = 0x0E
 
 	// --- Stack ---
-	OpPUSH  Opcode = 0x10
-	OpPOP   Opcode = 0x11
-	OpDUP   Opcode = 0x12
-	OpSWAP  Opcode = 0x13
+	OpPUSH Opcode = 0x10
+	OpPOP  Opcode = 0x11
+	OpDUP  Opcode = 0x12
+	OpSWAP Opcode = 0x13
 
 	// --- Control flow ---
-	OpJUMP    Opcode = 0x20
-	OpJUMPI   Opcode = 0x21 // Conditional jump
-	OpCALL    Opcode = 0x22
-	OpRETURN  Opcode = 0x23
-	OpREVERT  Opcode = 0x24
-	OpHALT    Opcode = 0x25
+	OpJUMP   Opcode = 0x20
+	OpJUMPI  Opcode = 0x21 // Conditional jump
+	OpCALL   Opcode = 0x22
+	OpRETURN Opcode = 0x23
+	OpREVERT Opcode = 0x24
+	OpHALT   Opcode = 0x25
 
 	// --- State ---
-	OpSLOAD  Opcode = 0x30 // Load from contract storage
-	OpSSTORE Opcode = 0x31 // Store to contract storage
+	OpSLOAD   Opcode = 0x30 // Load from contract storage
+	OpSSTORE  Opcode = 0x31 // Store to contract storage
 	OpBALANCE Opcode = 0x32
 	OpCALLER  Opcode = 0x33
 	OpCALLVAL Opcode = 0x34
 
 	// --- Quantum / Probabilistic ---
-	OpVRF       Opcode = 0x40 // Push verifiable random uint64 derived from block entropy
-	OpPBRANCH   Opcode = 0x41 // Probabilistic branch: jump if VRF < threshold
-	OpMPATH     Opcode = 0x42 // Begin multi-path execution frame
-	OpMERGE     Opcode = 0x43 // Merge multi-path frame results
+	OpVRF     Opcode = 0x40 // Push verifiable random uint64 derived from block entropy
+	OpPBRANCH Opcode = 0x41 // Probabilistic branch: jump if VRF < threshold
+	OpMPATH   Opcode = 0x42 // Begin multi-path execution frame
+	OpMERGE   Opcode = 0x43 // Merge multi-path frame results
 
 	// --- PQC ---
 	OpMLDSAVERIFY Opcode = 0x50 // Verify ML-DSA-65 signature on stack data
@@ -584,11 +584,11 @@ func (vm *VM) execute(op Opcode) error {
 
 	// --- PQC ---
 	case OpMLDSAVERIFY:
-		// Expects stack (top to bottom): sigLen, pubKeyLen, msgLen, data...
-		// Simplified: pop sig length, pubkey length, msg length, then verify.
-		// For simplicity, we model this as always returning 1 (success) in this demo
-		// (a real implementation would read inline binary data from stack frames).
-		return vm.push(1)
+		// OpMLDSAVERIFY is reserved for ML-DSA signature verification within
+		// GXVM smart contracts. The full inline-binary stack interface is not
+		// yet finalised; returning an error prevents contracts from relying on
+		// an insecure stub that always succeeds.
+		return errors.New("gxvm: OpMLDSAVERIFY is not yet implemented")
 
 	case OpHASH256:
 		// Pop a uint64 value, hash its bytes, push the low 8 bytes of the hash.

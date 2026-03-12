@@ -172,7 +172,8 @@ func (e *Engine) HandleProposal(msg *ProposalMsg) (*PreVoteMsg, error) {
 }
 
 // HandlePreVote processes an incoming PreVoteMsg.
-// Once ≥ 2/3 pre-votes accumulate, returns the pre-commit message to broadcast.
+// Once ≥ 2/3 pre-votes accumulate for the current proposal, returns the
+// pre-commit message to broadcast.
 func (e *Engine) HandlePreVote(msg *PreVoteMsg) (*PreCommitMsg, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -183,6 +184,18 @@ func (e *Engine) HandlePreVote(msg *PreVoteMsg) (*PreCommitMsg, error) {
 	}
 
 	vote := msg.Vote
+
+	// Validate that the vote matches the current height and round.
+	if vote.Height != st.Height || vote.Round != st.Round {
+		return nil, fmt.Errorf("consensus: pre-vote height/round mismatch (got %d/%d want %d/%d)",
+			vote.Height, vote.Round, st.Height, st.Round)
+	}
+
+	// Validate that the vote is for the current proposal's block ID.
+	if st.Proposal != nil && vote.BlockID != st.Proposal.Header.ID() {
+		return nil, fmt.Errorf("consensus: pre-vote block ID mismatch")
+	}
+
 	val := e.valSet.ByAddress(vote.ValidatorAddress)
 	if val == nil {
 		return nil, fmt.Errorf("consensus: unknown validator %s", vote.ValidatorAddress)
@@ -207,8 +220,8 @@ func (e *Engine) HandlePreVote(msg *PreVoteMsg) (*PreCommitMsg, error) {
 }
 
 // HandlePreCommit processes an incoming PreCommitMsg.
-// Once ≥ 2/3 pre-commits accumulate, the block is finalised and sent to
-// FinalizedBlocks().
+// Once ≥ 2/3 pre-commits accumulate for the current proposal, the block is
+// finalised and sent to FinalizedBlocks().
 func (e *Engine) HandlePreCommit(msg *PreCommitMsg) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -219,6 +232,18 @@ func (e *Engine) HandlePreCommit(msg *PreCommitMsg) error {
 	}
 
 	vote := msg.Vote
+
+	// Validate that the pre-commit matches the current height and round.
+	if vote.Height != st.Height || vote.Round != st.Round {
+		return fmt.Errorf("consensus: pre-commit height/round mismatch (got %d/%d want %d/%d)",
+			vote.Height, vote.Round, st.Height, st.Round)
+	}
+
+	// Validate that the pre-commit is for the current proposal's block ID.
+	if st.Proposal != nil && vote.BlockID != st.Proposal.Header.ID() {
+		return fmt.Errorf("consensus: pre-commit block ID mismatch")
+	}
+
 	val := e.valSet.ByAddress(vote.ValidatorAddress)
 	if val == nil {
 		return fmt.Errorf("consensus: unknown validator %s", vote.ValidatorAddress)

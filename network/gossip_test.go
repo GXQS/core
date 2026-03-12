@@ -146,3 +146,46 @@ func TestEnvelopeID(t *testing.T) {
 		t.Log("Note: envelopes have same ID (same timestamp within test)")
 	}
 }
+
+func TestVerifyRejectsUnknownPeer(t *testing.T) {
+	g1, _ := buildGossipNode(t, 0x01)
+	g2, _ := buildGossipNode(t, 0x02)
+
+	// g2 signs a message but is NOT registered as a peer of g1.
+	env, err := g2.Sign(network.MsgTypeTransaction, []byte("spoofed msg"))
+	if err != nil {
+		t.Fatalf("g2 Sign: %v", err)
+	}
+
+	// g1 should reject the message because g2 is not a known peer.
+	if err := g1.Verify(env); err == nil {
+		t.Fatal("expected Verify to reject envelope from unknown peer")
+	}
+}
+
+func TestVerifySpoofingPrevention(t *testing.T) {
+	g1, _ := buildGossipNode(t, 0x01)
+	_, addr2 := buildGossipNode(t, 0x02)
+	g3, _ := buildGossipNode(t, 0x03)
+
+	// Register g2's key in g1's peer list.
+	s := [mldsa.SeedSize]byte{0x02}
+	kp2, _ := mldsa.GenerateKey(s)
+	g1.AddPeer(&network.Peer{
+		Address:        addr2,
+		MLDSAPublicKey: kp2.Public[:],
+		Endpoint:       "127.0.0.1:9002",
+	})
+
+	// g3 creates an envelope claiming to be from g2's address.
+	env, err := g3.Sign(network.MsgTypeTransaction, []byte("payload"))
+	if err != nil {
+		t.Fatalf("Sign: %v", err)
+	}
+	env.From = addr2 // lie about the sender address
+
+	// g1 must reject: the registered key for g2 won't match g3's signature.
+	if err := g1.Verify(env); err == nil {
+		t.Fatal("expected Verify to reject spoofed envelope")
+	}
+}

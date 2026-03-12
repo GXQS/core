@@ -3,6 +3,7 @@ package types
 import (
 	"encoding/binary"
 	"fmt"
+	"sort"
 )
 
 // ValidatorStatus represents the current lifecycle state of a validator.
@@ -36,14 +37,16 @@ type Validator struct {
 	Moniker string
 }
 
-// ValidatorSet is an ordered, power-sorted set of active validators.
+// ValidatorSet is an ordered, power-sorted (descending) set of active validators.
 type ValidatorSet struct {
-	validators  []*Validator
-	totalPower  int64
-	byAddress   map[Address]*Validator
+	validators []*Validator
+	totalPower int64
+	byAddress  map[Address]*Validator
 }
 
 // NewValidatorSet constructs a ValidatorSet from a slice of validators.
+// Active validators are sorted by VotingPower descending; equal-power
+// validators retain their original insertion order (stable sort).
 func NewValidatorSet(vals []*Validator) *ValidatorSet {
 	vs := &ValidatorSet{
 		validators: make([]*Validator, 0, len(vals)),
@@ -57,6 +60,11 @@ func NewValidatorSet(vals []*Validator) *ValidatorSet {
 		vs.totalPower += v.VotingPower
 		vs.byAddress[v.Address] = v
 	}
+	// Stable sort by VotingPower descending so equal-power validators
+	// preserve the deterministic insertion order passed by the caller.
+	sort.SliceStable(vs.validators, func(i, j int) bool {
+		return vs.validators[i].VotingPower > vs.validators[j].VotingPower
+	})
 	return vs
 }
 
