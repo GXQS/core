@@ -3,6 +3,7 @@ package wallet_test
 import (
 	"testing"
 
+	"github.com/gxqs/core/types"
 	"github.com/gxqs/core/wallet"
 )
 
@@ -119,9 +120,9 @@ func TestSocialRecovery(t *testing.T) {
 		t.Fatalf("g2 sign: %v", err)
 	}
 
-	guardianSigs := map[wallet.AddressKey][]byte{
-		wallet.AddressKey(g1.Address()): sig1,
-		wallet.AddressKey(g2.Address()): sig2,
+	guardianSigs := map[types.Address][]byte{
+		g1.Address(): sig1,
+		g2.Address(): sig2,
 	}
 
 	if err := victim.VerifyRecovery(newPubKey, guardianSigs); err != nil {
@@ -129,8 +130,8 @@ func TestSocialRecovery(t *testing.T) {
 	}
 
 	// Only one guardian — should fail.
-	oneSig := map[wallet.AddressKey][]byte{
-		wallet.AddressKey(g1.Address()): sig1,
+	oneSig := map[types.Address][]byte{
+		g1.Address(): sig1,
 	}
 	if err := victim.VerifyRecovery(newPubKey, oneSig); err == nil {
 		t.Fatal("expected recovery failure with only 1/3 guardians")
@@ -138,7 +139,6 @@ func TestSocialRecovery(t *testing.T) {
 }
 
 func TestMLKEMEncapsulateDecapsulate(t *testing.T) {
-	alice, _ := wallet.Generate(1, nil)
 	bob, _ := wallet.Generate(1, nil)
 
 	encKey := bob.MLKEMEncapsulationKeyObj()
@@ -152,7 +152,6 @@ func TestMLKEMEncapsulateDecapsulate(t *testing.T) {
 		t.Fatalf("DecryptMessage: %v", err)
 	}
 
-	_ = alice
 	if ss1 != ss2 {
 		t.Fatal("shared secrets do not match")
 	}

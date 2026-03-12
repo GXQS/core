@@ -303,8 +303,6 @@ type TxInput struct {
 	Data     []byte
 }
 
-// AddressKey is an alias for types.Address used as a map key in recovery operations.
-type AddressKey = types.Address
 
 // BuildAndSign builds a Transaction from TxInput, signs it with ML-DSA, and
 // advances the wallet nonce.
