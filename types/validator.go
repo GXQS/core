@@ -47,6 +47,8 @@ type ValidatorSet struct {
 // NewValidatorSet constructs a ValidatorSet from a slice of validators.
 // Active validators are sorted by VotingPower descending; equal-power
 // validators retain their original insertion order (stable sort).
+// Validators with non-positive VotingPower and duplicate addresses are silently
+// skipped so that the resulting set has well-defined quorum arithmetic.
 func NewValidatorSet(vals []*Validator) *ValidatorSet {
 	vs := &ValidatorSet{
 		validators: make([]*Validator, 0, len(vals)),
@@ -55,6 +57,12 @@ func NewValidatorSet(vals []*Validator) *ValidatorSet {
 	for _, v := range vals {
 		if v.Status != ValidatorActive {
 			continue
+		}
+		if v.VotingPower <= 0 {
+			continue // non-positive power breaks quorum math; skip
+		}
+		if _, dup := vs.byAddress[v.Address]; dup {
+			continue // duplicate address; keep the first occurrence
 		}
 		vs.validators = append(vs.validators, v)
 		vs.totalPower += v.VotingPower

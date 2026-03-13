@@ -113,18 +113,16 @@ func (n *Node) BlockByHeight(h types.BlockHeight) (*types.Block, error) {
 }
 
 // AddTransaction validates and adds a transaction to the mempool.
-// Validation reads the world state under a read-lock to avoid races with
-// CommitBlock.
+// The full validate-and-enqueue operation is performed under a single write
+// lock so that no concurrent CommitBlock can mutate the world state between
+// validation and insertion (eliminates the TOCTOU race).
 func (n *Node) AddTransaction(tx *types.Transaction) error {
-	n.mu.RLock()
-	err := validateTx(tx, n.world, n.cfg.ChainID)
-	n.mu.RUnlock()
-	if err != nil {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if err := validateTx(tx, n.world, n.cfg.ChainID); err != nil {
 		return err
 	}
-	n.mu.Lock()
 	n.mempool = append(n.mempool, tx)
-	n.mu.Unlock()
 	return nil
 }
 
@@ -137,6 +135,12 @@ func (n *Node) CommitBlock(blk *types.Block) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 
+	// Chain-ID binding: reject blocks from a different chain.
+	if blk.Header.ChainID != n.cfg.ChainID {
+		return fmt.Errorf("node: block chain ID mismatch: block=%d node=%d",
+			blk.Header.ChainID, n.cfg.ChainID)
+	}
+
 	tip := n.chain[len(n.chain)-1]
 	if blk.Header.Height != tip.Header.Height+1 {
 		return fmt.Errorf("node: expected height %d got %d",
@@ -145,6 +149,14 @@ func (n *Node) CommitBlock(blk *types.Block) error {
 	tipID := tip.Header.ID()
 	if blk.Header.ParentID != tipID {
 		return fmt.Errorf("node: parent hash mismatch")
+	}
+
+	// Verify TxRoot: the header must commit to exactly the transaction list
+	// that is stored in the block body, protecting light-client inclusion proofs.
+	expectedTxRoot := types.ComputeTxRoot(blk.Transactions)
+	if blk.Header.TxRoot != expectedTxRoot {
+		return fmt.Errorf("node: tx root mismatch: computed %s, header %s",
+			expectedTxRoot.Hex(), blk.Header.TxRoot.Hex())
 	}
 
 	// Snapshot state before execution so we can roll back on failure.
@@ -314,6 +326,12 @@ func (lc *LightClient) UpdateHeader(
 	lc.mu.Lock()
 	defer lc.mu.Unlock()
 
+	// Reject headers from a different chain.
+	if newHeader.ChainID != lc.chainID {
+		return fmt.Errorf("light: chain ID mismatch: header=%d expected=%d",
+			newHeader.ChainID, lc.chainID)
+	}
+
 	// Basic chain continuity check.
 	if newHeader.Height != lc.trustedHeader.Height+1 {
 		return fmt.Errorf("light: expected height %d got %d",
@@ -332,7 +350,8 @@ func (lc *LightClient) UpdateHeader(
 		if val == nil {
 			continue
 		}
-		if vote.BlockID != blockID || vote.Height != newHeader.Height {
+		// Enforce height, round, and block ID consistency.
+		if vote.BlockID != blockID || vote.Height != newHeader.Height || vote.Round != newHeader.Round {
 			continue
 		}
 		// Require ML-DSA pre-commit signatures only.

@@ -183,6 +183,16 @@ func (e *Engine) HandlePreVote(msg *PreVoteMsg) (*PreCommitMsg, error) {
 		return nil, errors.New("consensus: not started")
 	}
 
+	// Only accept pre-votes during the pre-vote phase.
+	if st.Step != StepPreVote {
+		return nil, fmt.Errorf("consensus: received pre-vote in wrong step %d", st.Step)
+	}
+	// Require a proposal before accepting pre-votes so that votes are always
+	// bound to a concrete block ID.
+	if st.Proposal == nil {
+		return nil, errors.New("consensus: cannot accept pre-votes: no proposal established")
+	}
+
 	vote := msg.Vote
 
 	// Validate that the vote matches the current height and round.
@@ -192,7 +202,7 @@ func (e *Engine) HandlePreVote(msg *PreVoteMsg) (*PreCommitMsg, error) {
 	}
 
 	// Validate that the vote is for the current proposal's block ID.
-	if st.Proposal != nil && vote.BlockID != st.Proposal.Header.ID() {
+	if vote.BlockID != st.Proposal.Header.ID() {
 		return nil, fmt.Errorf("consensus: pre-vote block ID mismatch")
 	}
 
@@ -209,12 +219,10 @@ func (e *Engine) HandlePreVote(msg *PreVoteMsg) (*PreCommitMsg, error) {
 	st.PreVotes[vote.ValidatorAddress] = vote
 
 	// Check for 2/3+ pre-vote quorum using HasQuorum for consistency.
-	if st.Step == StepPreVote && e.valSet.HasQuorum(e.preVotePower(st)) {
+	if e.valSet.HasQuorum(e.preVotePower(st)) {
 		st.Step = StepPreCommit
-		if st.Proposal != nil {
-			blockID := st.Proposal.Header.ID()
-			return e.buildPreCommit(blockID, st.Height, st.Round)
-		}
+		blockID := st.Proposal.Header.ID()
+		return e.buildPreCommit(blockID, st.Height, st.Round)
 	}
 	return nil, nil
 }
@@ -231,6 +239,15 @@ func (e *Engine) HandlePreCommit(msg *PreCommitMsg) error {
 		return errors.New("consensus: not started")
 	}
 
+	// Only accept pre-commits during the pre-commit phase.
+	if st.Step != StepPreCommit {
+		return fmt.Errorf("consensus: received pre-commit in wrong step %d", st.Step)
+	}
+	// Require a proposal before accepting pre-commits.
+	if st.Proposal == nil {
+		return errors.New("consensus: cannot accept pre-commits: no proposal established")
+	}
+
 	vote := msg.Vote
 
 	// Validate that the pre-commit matches the current height and round.
@@ -240,7 +257,7 @@ func (e *Engine) HandlePreCommit(msg *PreCommitMsg) error {
 	}
 
 	// Validate that the pre-commit is for the current proposal's block ID.
-	if st.Proposal != nil && vote.BlockID != st.Proposal.Header.ID() {
+	if vote.BlockID != st.Proposal.Header.ID() {
 		return fmt.Errorf("consensus: pre-commit block ID mismatch")
 	}
 
@@ -256,20 +273,18 @@ func (e *Engine) HandlePreCommit(msg *PreCommitMsg) error {
 	st.PreCommits[vote.ValidatorAddress] = vote
 
 	// Check for 2/3+ pre-commit quorum using HasQuorum for consistency.
-	if st.Step == StepPreCommit && e.valSet.HasQuorum(e.preCommitPower(st)) {
+	if e.valSet.HasQuorum(e.preCommitPower(st)) {
 		st.Step = StepFinal
-		if st.Proposal != nil {
-			// Attach commits to the block.
-			commits := make([]types.CommitVote, 0, len(st.PreCommits))
-			for _, c := range st.PreCommits {
-				commits = append(commits, c)
-			}
-			st.Proposal.Commits = commits
+		// Attach commits to the block.
+		commits := make([]types.CommitVote, 0, len(st.PreCommits))
+		for _, c := range st.PreCommits {
+			commits = append(commits, c)
+		}
+		st.Proposal.Commits = commits
 
-			select {
-			case e.finalizedBlocks <- st.Proposal:
-			default:
-			}
+		select {
+		case e.finalizedBlocks <- st.Proposal:
+		default:
 		}
 	}
 	return nil

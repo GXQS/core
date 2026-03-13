@@ -228,7 +228,8 @@ func (g *GossipNetwork) Verify(env *Envelope) error {
 
 // Receive simulates receiving an envelope from a peer (e.g., from the transport
 // layer). It verifies the signature, deduplicates, updates peer state, and
-// dispatches to registered handlers.
+// dispatches to registered handlers. The seen cache is pruned opportunistically
+// when it exceeds a size threshold to bound memory usage.
 func (g *GossipNetwork) Receive(env *Envelope) error {
 	// Verify PQC signature.
 	if err := g.Verify(env); err != nil {
@@ -244,6 +245,18 @@ func (g *GossipNetwork) Receive(env *Envelope) error {
 		return nil
 	}
 	g.seen[id] = time.Now()
+
+	// Opportunistic pruning: when the cache grows large, remove expired entries
+	// to prevent unbounded memory growth on long-lived nodes.
+	const pruneThreshold = 1000
+	if len(g.seen) > pruneThreshold {
+		now := time.Now()
+		for eid, t := range g.seen {
+			if now.Sub(t) > g.seenTTL {
+				delete(g.seen, eid)
+			}
+		}
+	}
 
 	// Update peer last-seen.
 	if p, ok := g.peers[env.From]; ok {

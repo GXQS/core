@@ -488,7 +488,10 @@ func (vm *VM) execute(op Opcode) error {
 		return errReturn
 
 	case OpREVERT:
-		reason, _ := vm.pop()
+		reason, err := vm.pop()
+		if err != nil {
+			return fmt.Errorf("gxvm: REVERT stack underflow: %w", err)
+		}
 		return fmt.Errorf("gxvm: REVERT(%d)", reason)
 
 	case OpHALT:

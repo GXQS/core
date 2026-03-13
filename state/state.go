@@ -41,9 +41,12 @@ type stateSnapshot struct {
 	accounts map[types.Address]*AccountState
 	keys     []types.Address
 	root     hash.Digest32
+	dirty    bool
 }
 
 // Snapshot captures the current world state for later rollback.
+// The dirty flag is preserved so that Restore correctly reinstates whether
+// the root needs recomputation.
 func (ws *WorldState) Snapshot() *stateSnapshot {
 	accounts := make(map[types.Address]*AccountState, len(ws.accounts))
 	for k, v := range ws.accounts {
@@ -52,15 +55,15 @@ func (ws *WorldState) Snapshot() *stateSnapshot {
 	}
 	keys := make([]types.Address, len(ws.keys))
 	copy(keys, ws.keys)
-	return &stateSnapshot{accounts: accounts, keys: keys, root: ws.root}
+	return &stateSnapshot{accounts: accounts, keys: keys, root: ws.root, dirty: ws.dirty}
 }
 
-// Restore reverts the world state to the given snapshot.
+// Restore reverts the world state to the given snapshot, including the dirty flag.
 func (ws *WorldState) Restore(snap *stateSnapshot) {
 	ws.accounts = snap.accounts
 	ws.keys = snap.keys
 	ws.root = snap.root
-	ws.dirty = false
+	ws.dirty = snap.dirty
 }
 
 // NewWorldState creates an empty world state.

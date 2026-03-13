@@ -246,6 +246,12 @@ func NewBlock(header BlockHeader, txs []*Transaction) *Block {
 
 // computeTxRoot computes the Merkle root of a transaction list.
 func computeTxRoot(txs []*Transaction) Hash32 {
+	return ComputeTxRoot(txs)
+}
+
+// ComputeTxRoot computes the Merkle root of a transaction list and is the
+// canonical way to derive the TxRoot field for a block header.
+func ComputeTxRoot(txs []*Transaction) Hash32 {
 	if len(txs) == 0 {
 		return hash.SHA3256([]byte("empty"))
 	}
