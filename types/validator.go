@@ -85,8 +85,10 @@ func (vs *ValidatorSet) HasQuorum(power int64) bool {
 	return power*3 > vs.totalPower*2
 }
 
-// Proposer selects the proposer for the given height and round using a
-// deterministic weighted round-robin algorithm (similar to Tendermint).
+// Proposer selects the proposer for the given height and round using a simple
+// deterministic algorithm: index = (height + round) % len(validators).
+// Validators are ordered by VotingPower descending so higher-power validators
+// are selected more often across the natural rotation.
 func (vs *ValidatorSet) Proposer(height BlockHeight, round uint32) *Validator {
 	if len(vs.validators) == 0 {
 		return nil

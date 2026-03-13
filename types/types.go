@@ -198,12 +198,38 @@ type CommitVote struct {
 	Sig PQCSignature
 }
 
-// VotePayload returns the bytes that validators sign for a pre-commit.
+// VotePayload returns the bytes that validators sign for a vote.
+// This is kept for backwards-compatible use; prefer PreVotePayload or
+// PreCommitPayload to prevent cross-phase signature replay.
 func (v *CommitVote) VotePayload() []byte {
 	buf := make([]byte, 32+8+4)
 	copy(buf, v.BlockID[:])
 	binary.BigEndian.PutUint64(buf[32:], uint64(v.Height))
 	binary.BigEndian.PutUint32(buf[40:], v.Round)
+	return buf
+}
+
+// PreVotePayload returns the domain-separated bytes that validators sign for a
+// pre-vote. The 0x01 type byte distinguishes pre-votes from pre-commits so that
+// a valid pre-vote signature cannot be replayed as a pre-commit.
+func (v *CommitVote) PreVotePayload() []byte {
+	buf := make([]byte, 1+32+8+4)
+	buf[0] = 0x01 // pre-vote type
+	copy(buf[1:], v.BlockID[:])
+	binary.BigEndian.PutUint64(buf[33:], uint64(v.Height))
+	binary.BigEndian.PutUint32(buf[41:], v.Round)
+	return buf
+}
+
+// PreCommitPayload returns the domain-separated bytes that validators sign for a
+// pre-commit. The 0x02 type byte distinguishes pre-commits from pre-votes so
+// that a valid pre-commit signature cannot be replayed as a pre-vote.
+func (v *CommitVote) PreCommitPayload() []byte {
+	buf := make([]byte, 1+32+8+4)
+	buf[0] = 0x02 // pre-commit type
+	copy(buf[1:], v.BlockID[:])
+	binary.BigEndian.PutUint64(buf[33:], uint64(v.Height))
+	binary.BigEndian.PutUint32(buf[41:], v.Round)
 	return buf
 }
 

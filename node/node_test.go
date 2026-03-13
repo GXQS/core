@@ -90,11 +90,16 @@ func TestNodeCommitBlock(t *testing.T) {
 	}
 
 	genesis := n.LatestBlock()
+	// For height > 0, CommitBlock now requires a non-zero StateRoot that
+	// matches the post-execution world-state root. For an empty block the state
+	// doesn't change, so the expected root equals the current state root.
+	expectedRoot := n.StateRoot()
 	hdr := types.BlockHeader{
 		ChainID:         1,
 		Height:          1,
 		ParentID:        genesis.Header.ID(),
 		ProposerAddress: cfg.SelfAddress,
+		StateRoot:       expectedRoot,
 	}
 	blk := types.NewBlock(hdr, nil)
 
@@ -122,13 +127,39 @@ func TestNodeCommitBlockWrongHeight(t *testing.T) {
 
 	// Skip height 1 and try to commit height 2.
 	hdr := types.BlockHeader{
-		ChainID:  1,
-		Height:   2,
-		ParentID: genesis.Header.ID(),
+		ChainID:   1,
+		Height:    2,
+		ParentID:  genesis.Header.ID(),
+		StateRoot: n.StateRoot(),
 	}
 	blk := types.NewBlock(hdr, nil)
 	if err := n.CommitBlock(blk); err == nil {
 		t.Fatal("expected error for wrong height block")
+	}
+}
+
+func TestNodeCommitBlockWrongStateRoot(t *testing.T) {
+	cfg := buildNodeConfig(t, 0x01)
+	n, _ := node.NewNode(cfg)
+	genesis := n.LatestBlock()
+
+	// Set a deliberately wrong StateRoot.
+	var wrongRoot types.Hash32
+	wrongRoot[0] = 0xFF // non-zero, but wrong
+	hdr := types.BlockHeader{
+		ChainID:         1,
+		Height:          1,
+		ParentID:        genesis.Header.ID(),
+		ProposerAddress: cfg.SelfAddress,
+		StateRoot:       wrongRoot,
+	}
+	blk := types.NewBlock(hdr, nil)
+	if err := n.CommitBlock(blk); err == nil {
+		t.Fatal("expected error for wrong state root")
+	}
+	// Node height must remain 0 after the failed commit (state rolled back).
+	if n.Height() != 0 {
+		t.Fatalf("node height should remain 0 after failed commit, got %d", n.Height())
 	}
 }
 
@@ -163,7 +194,7 @@ func TestLightClientUpdateHeader(t *testing.T) {
 		ProposerAddress: addr,
 	}
 
-	// Create a commit vote with a valid ML-DSA signature.
+	// Create a commit vote with a valid ML-DSA signature over the pre-commit payload.
 	blockID := newHeader.ID()
 	vote := types.CommitVote{
 		ValidatorAddress: addr,
@@ -171,7 +202,7 @@ func TestLightClientUpdateHeader(t *testing.T) {
 		Height:           1,
 		Round:            0,
 	}
-	sig, _ := mldsa.Sign(&kp.Private, vote.VotePayload())
+	sig, _ := mldsa.Sign(&kp.Private, vote.PreCommitPayload())
 	vote.Sig = types.PQCSignature{
 		Scheme:    types.SchemeMLDSA,
 		PublicKey: kp.Public[:],

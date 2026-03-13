@@ -129,6 +129,10 @@ func (n *Node) AddTransaction(tx *types.Transaction) error {
 }
 
 // CommitBlock appends a finalised block to the chain and applies it to state.
+// The block's declared StateRoot must match the post-execution computed root;
+// for non-genesis blocks a zero StateRoot is also rejected. The world state is
+// snapshotted before execution and restored on any validation failure, so a
+// rejected block never leaves the node state partially mutated.
 func (n *Node) CommitBlock(blk *types.Block) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -143,17 +147,23 @@ func (n *Node) CommitBlock(blk *types.Block) error {
 		return fmt.Errorf("node: parent hash mismatch")
 	}
 
+	// Snapshot state before execution so we can roll back on failure.
+	snap := n.world.Snapshot()
+
 	newRoot := n.world.ApplyBlock(blk, 0)
-	// Reject blocks whose declared StateRoot does not match the computed
-	// post-execution root. A zero StateRoot is accepted only for the genesis
-	// block (height 0); at all other heights the root must be declared
-	// explicitly by the proposer.
-	if blk.Header.StateRoot != (types.Hash32{}) && newRoot != blk.Header.StateRoot {
-		// Roll back: re-apply without actually mutating (state is already mutated,
-		// so we record the discrepancy as a hard error and the caller must not
-		// use this node state further without recovery).
-		return fmt.Errorf("node: state root mismatch: computed %s, header %s",
-			newRoot.Hex(), blk.Header.StateRoot.Hex())
+
+	// Non-genesis blocks must declare a non-zero StateRoot that matches the
+	// computed post-execution root.
+	if blk.Header.Height > 0 {
+		if blk.Header.StateRoot == (types.Hash32{}) {
+			n.world.Restore(snap)
+			return fmt.Errorf("node: block at height %d has zero state root", blk.Header.Height)
+		}
+		if newRoot != blk.Header.StateRoot {
+			n.world.Restore(snap)
+			return fmt.Errorf("node: state root mismatch: computed %s, header %s",
+				newRoot.Hex(), blk.Header.StateRoot.Hex())
+		}
 	}
 
 	n.chain = append(n.chain, blk)
@@ -325,7 +335,11 @@ func (lc *LightClient) UpdateHeader(
 		if vote.BlockID != blockID || vote.Height != newHeader.Height {
 			continue
 		}
-		payload := vote.VotePayload()
+		// Require ML-DSA pre-commit signatures only.
+		if vote.Sig.Scheme != types.SchemeMLDSA {
+			continue
+		}
+		payload := vote.PreCommitPayload()
 		if len(val.MLDSAPublicKey) != mldsa.PublicKeySize {
 			continue
 		}

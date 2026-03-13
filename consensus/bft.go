@@ -201,15 +201,15 @@ func (e *Engine) HandlePreVote(msg *PreVoteMsg) (*PreCommitMsg, error) {
 		return nil, fmt.Errorf("consensus: unknown validator %s", vote.ValidatorAddress)
 	}
 
-	// Verify PQC signature.
-	if err := verifyMLDSA(msg.Signature, vote.VotePayload(), val.MLDSAPublicKey); err != nil {
+	// Verify PQC signature using the pre-vote domain-separated payload.
+	if err := verifyMLDSA(msg.Signature, vote.PreVotePayload(), val.MLDSAPublicKey); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidSignature, err)
 	}
 
 	st.PreVotes[vote.ValidatorAddress] = vote
 
-	// Check for 2/3+ pre-vote quorum.
-	if st.Step == StepPreVote && e.preVotePower(st) > e.valSet.TotalVotingPower()*2/3 {
+	// Check for 2/3+ pre-vote quorum using HasQuorum for consistency.
+	if st.Step == StepPreVote && e.valSet.HasQuorum(e.preVotePower(st)) {
 		st.Step = StepPreCommit
 		if st.Proposal != nil {
 			blockID := st.Proposal.Header.ID()
@@ -249,14 +249,14 @@ func (e *Engine) HandlePreCommit(msg *PreCommitMsg) error {
 		return fmt.Errorf("consensus: unknown validator %s", vote.ValidatorAddress)
 	}
 
-	if err := verifyMLDSA(msg.Signature, vote.VotePayload(), val.MLDSAPublicKey); err != nil {
+	if err := verifyMLDSA(msg.Signature, vote.PreCommitPayload(), val.MLDSAPublicKey); err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidSignature, err)
 	}
 
 	st.PreCommits[vote.ValidatorAddress] = vote
 
-	// Check for 2/3+ pre-commit quorum.
-	if st.Step == StepPreCommit && e.preCommitPower(st) > e.valSet.TotalVotingPower()*2/3 {
+	// Check for 2/3+ pre-commit quorum using HasQuorum for consistency.
+	if st.Step == StepPreCommit && e.valSet.HasQuorum(e.preCommitPower(st)) {
 		st.Step = StepFinal
 		if st.Proposal != nil {
 			// Attach commits to the block.
@@ -283,7 +283,7 @@ func (e *Engine) buildPreVote(blockID types.BlockID, height types.BlockHeight, r
 		Height:           height,
 		Round:            round,
 	}
-	sig, err := mldsa.Sign(e.selfPrivKey, vote.VotePayload())
+	sig, err := mldsa.Sign(e.selfPrivKey, vote.PreVotePayload())
 	if err != nil {
 		return nil, err
 	}
@@ -303,7 +303,7 @@ func (e *Engine) buildPreCommit(blockID types.BlockID, height types.BlockHeight,
 		Height:           height,
 		Round:            round,
 	}
-	sig, err := mldsa.Sign(e.selfPrivKey, vote.VotePayload())
+	sig, err := mldsa.Sign(e.selfPrivKey, vote.PreCommitPayload())
 	if err != nil {
 		return nil, err
 	}
@@ -338,6 +338,9 @@ func (e *Engine) preCommitPower(st *RoundState) int64 {
 }
 
 // verifyMLDSA verifies an ML-DSA signature carried in a PQCSignature.
+// pubKeyBytes is the validator's registered public key; it must have exactly
+// PublicKeySize bytes. A mismatch between the message-embedded key and the
+// registered key is rejected so that the registered key always takes precedence.
 func verifyMLDSA(sig types.PQCSignature, payload, pubKeyBytes []byte) error {
 	if sig.Scheme != types.SchemeMLDSA {
 		return fmt.Errorf("consensus: unexpected signature scheme %d", sig.Scheme)
@@ -348,13 +351,16 @@ func verifyMLDSA(sig types.PQCSignature, payload, pubKeyBytes []byte) error {
 	}
 	copy(pub[:], sig.PublicKey)
 
-	// Cross-check against the registered key for the validator.
-	if len(pubKeyBytes) == mldsa.PublicKeySize {
-		var registeredPub mldsa.PublicKey
-		copy(registeredPub[:], pubKeyBytes)
-		if pub != registeredPub {
-			return errors.New("consensus: public key mismatch")
-		}
+	// Cross-check against the registered key for the validator.  A missing or
+	// wrong-length registered key is treated as an error to prevent bypassing
+	// identity binding via a malformed validator record.
+	if len(pubKeyBytes) != mldsa.PublicKeySize {
+		return fmt.Errorf("consensus: registered key has wrong length %d", len(pubKeyBytes))
+	}
+	var registeredPub mldsa.PublicKey
+	copy(registeredPub[:], pubKeyBytes)
+	if pub != registeredPub {
+		return errors.New("consensus: public key mismatch")
 	}
 
 	var mlSig mldsa.Signature

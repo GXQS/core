@@ -36,10 +36,38 @@ type WorldState struct {
 	root     hash.Digest32
 }
 
+// stateSnapshot holds a point-in-time copy of WorldState for rollback.
+type stateSnapshot struct {
+	accounts map[types.Address]*AccountState
+	keys     []types.Address
+	root     hash.Digest32
+}
+
+// Snapshot captures the current world state for later rollback.
+func (ws *WorldState) Snapshot() *stateSnapshot {
+	accounts := make(map[types.Address]*AccountState, len(ws.accounts))
+	for k, v := range ws.accounts {
+		copied := *v
+		accounts[k] = &copied
+	}
+	keys := make([]types.Address, len(ws.keys))
+	copy(keys, ws.keys)
+	return &stateSnapshot{accounts: accounts, keys: keys, root: ws.root}
+}
+
+// Restore reverts the world state to the given snapshot.
+func (ws *WorldState) Restore(snap *stateSnapshot) {
+	ws.accounts = snap.accounts
+	ws.keys = snap.keys
+	ws.root = snap.root
+	ws.dirty = false
+}
+
 // NewWorldState creates an empty world state.
 func NewWorldState() *WorldState {
 	return &WorldState{
 		accounts: make(map[types.Address]*AccountState),
+		dirty:    true, // force root computation on first access
 	}
 }
 
@@ -258,12 +286,16 @@ func (ws *WorldState) ApplyBlock(blk *types.Block, gasPrice uint64) hash.Digest3
 		// Overflow-safe gas cost: GasLimit × effectiveGasPrice
 		gasCost, overflow := safeMul(tx.GasLimit, effectiveGasPrice)
 		if overflow {
-			continue // crafted tx — skip
+			// Integer overflow in gas cost: skip this transaction.
+			// Such a tx should never reach block execution (validateTx rejects it),
+			// but we guard here as defence-in-depth.
+			continue
 		}
 		// Overflow-safe total: Value + gasCost
 		total, overflow := safeAdd(tx.Value, gasCost)
 		if overflow {
-			continue // crafted tx — skip
+			// Integer overflow in total cost: skip this transaction.
+			continue
 		}
 
 		if sender.Balance < total {
@@ -277,7 +309,14 @@ func (ws *WorldState) ApplyBlock(blk *types.Block, gasPrice uint64) hash.Digest3
 
 		sender.Balance -= total
 		sender.Nonce++
-		recipient.Balance += tx.Value
+
+		// Overflow-safe credit to recipient.
+		newBalance, overflow := safeAdd(recipient.Balance, tx.Value)
+		if overflow {
+			// Integer overflow in recipient balance: skip rather than corrupt state.
+			continue
+		}
+		recipient.Balance = newBalance
 
 		ws.Set(tx.From, sender)
 		ws.Set(tx.To, recipient)

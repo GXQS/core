@@ -126,7 +126,7 @@ func TestConsensusRoundHappyPath(t *testing.T) {
 			Height:           height,
 			Round:            round,
 		}
-		s, _ := mldsa.Sign(priv, vote.VotePayload())
+		s, _ := mldsa.Sign(priv, vote.PreVotePayload())
 		return &consensus.PreVoteMsg{
 			Vote: vote,
 			Signature: types.PQCSignature{
@@ -172,7 +172,7 @@ func TestConsensusRoundHappyPath(t *testing.T) {
 			Height:           height,
 			Round:            round,
 		}
-		s, _ := mldsa.Sign(priv, vote.VotePayload())
+		s, _ := mldsa.Sign(priv, vote.PreCommitPayload())
 		return &consensus.PreCommitMsg{
 			Vote: vote,
 			Signature: types.PQCSignature{

@@ -195,13 +195,15 @@ func (w *Wallet) SignTransaction(tx *types.Transaction) error {
 	}
 	tx.Sig = types.PQCSignature{
 		Scheme:    types.SchemeMLDSA,
-		PublicKey: w.keys.Signing.Public[:],
+		PublicKey: w.MLDSAPublicKey(), // defensive copy via MLDSAPublicKey()
 		Signature: sig[:],
 	}
 	return nil
 }
 
-// VerifyTransaction verifies the PQC signature on a transaction.
+// VerifyTransaction verifies the PQC signature on a transaction and checks
+// that the signer public key derives the From address, preventing an attacker
+// from setting tx.From to an arbitrary funded address.
 func VerifyTransaction(tx *types.Transaction) error {
 	sig := tx.Sig
 	payload := tx.SigningPayload()
@@ -219,10 +221,24 @@ func VerifyTransaction(tx *types.Transaction) error {
 			return errors.New("wallet: invalid ML-DSA signature length")
 		}
 		copy(mlSig[:], sig.Signature)
-		return mldsa.Verify(&pub, payload, mlSig)
+		if err := mldsa.Verify(&pub, payload, mlSig); err != nil {
+			return err
+		}
+		// Bind sender: the signing key must derive the From address.
+		if tx.From != types.DeriveAddress(sig.PublicKey) {
+			return errors.New("wallet: signer public key does not derive tx.From address")
+		}
+		return nil
 
 	case types.SchemeSLHDSA:
-		return slhdsa.Verify(sig.PublicKey, payload, sig.Signature)
+		if err := slhdsa.Verify(sig.PublicKey, payload, sig.Signature); err != nil {
+			return err
+		}
+		// Bind sender: the signing key must derive the From address.
+		if tx.From != types.DeriveAddress(sig.PublicKey) {
+			return errors.New("wallet: signer public key does not derive tx.From address")
+		}
+		return nil
 
 	default:
 		return fmt.Errorf("wallet: unsupported signature scheme %d", sig.Scheme)
@@ -330,10 +346,11 @@ func (w *Wallet) VerifyRecovery(newPubKey []byte, guardianSigs map[types.Address
 }
 
 // EncryptMessage encapsulates a shared secret for the target wallet using ML-KEM-768.
+// targetEncKey is passed by value to avoid aliasing the caller's key material.
 // Returns the ciphertext and shared key; the sender should use the shared key
 // to derive a symmetric encryption key (e.g., via HKDF-SHA3).
-func EncryptMessage(targetEncKey *mlkem.EncapsulationKey) (mlkem.Ciphertext, mlkem.SharedKey, error) {
-	return mlkem.Encapsulate(targetEncKey)
+func EncryptMessage(targetEncKey mlkem.EncapsulationKey) (mlkem.Ciphertext, mlkem.SharedKey, error) {
+	return mlkem.Encapsulate(&targetEncKey)
 }
 
 // DecryptMessage decapsulates a ciphertext using the wallet's ML-KEM-768 key.
@@ -376,9 +393,11 @@ func (w *Wallet) SignBytes(data []byte) ([]byte, error) {
 	return sig[:], nil
 }
 
-// MLKEMEncapsulationKeyObj returns the ML-KEM-768 encapsulation key object.
-func (w *Wallet) MLKEMEncapsulationKeyObj() *mlkem.EncapsulationKey {
-	return &w.keys.Encryption.Encapsulation
+// MLKEMEncapsulationKeyObj returns a copy of the ML-KEM-768 encapsulation key
+// object. A copy is returned (not a pointer) to prevent callers from mutating
+// internal wallet key material.
+func (w *Wallet) MLKEMEncapsulationKeyObj() mlkem.EncapsulationKey {
+	return w.keys.Encryption.Encapsulation
 }
 
 type shakeReader struct {

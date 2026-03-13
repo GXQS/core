@@ -128,10 +128,10 @@ Each GXQS wallet contains three PQC key pairs:
 Social recovery uses an M-of-N weighted guardian scheme:
 
 1. The wallet owner pre-registers N guardians with weights w₁…wₙ and a threshold T.
-2. To recover access, guardians sign the payload: `SHA3-256("recovery" || old_addr || new_pub_key)`.
+2. To recover access, guardians sign the payload: `SHA3-256("gxqs-recovery" || chainID || old_addr || new_pub_key)`.
 3. Recovery is authorised if the total weight of valid signatures ≥ T.
 
-All guardian signatures use ML-DSA-65.
+All guardian signatures use ML-DSA-65. The payload includes `chainID` to prevent cross-chain replay attacks.
 
 ---
 
