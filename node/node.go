@@ -162,6 +162,21 @@ func (n *Node) CommitBlock(blk *types.Block) error {
 	// Snapshot state before execution so we can roll back on failure.
 	snap := n.world.Snapshot()
 
+	// Validate every transaction's signature and chain binding before applying
+	// state. This prevents a block with forged transactions from being accepted
+	// as long as the proposer sets StateRoot accordingly.
+	for _, tx := range blk.Transactions {
+		if tx.ChainID != n.cfg.ChainID {
+			n.world.Restore(snap)
+			return fmt.Errorf("node: tx %s chain ID mismatch: tx=%d node=%d",
+				tx.ID().Hex(), tx.ChainID, n.cfg.ChainID)
+		}
+		if err := wallet.VerifyTransaction(tx); err != nil {
+			n.world.Restore(snap)
+			return fmt.Errorf("node: tx %s invalid signature: %w", tx.ID().Hex(), err)
+		}
+	}
+
 	newRoot := n.world.ApplyBlock(blk, 0)
 
 	// Non-genesis blocks must declare a non-zero StateRoot that matches the
@@ -342,10 +357,16 @@ func (lc *LightClient) UpdateHeader(
 		return fmt.Errorf("light: parent hash mismatch")
 	}
 
-	// Verify commit votes.
+	// Verify commit votes, deduplicating by validator address so that
+	// a vote list with duplicate entries cannot inflate voting power.
 	blockID := newHeader.ID()
 	var votePower int64
+	counted := make(map[types.Address]struct{})
 	for _, vote := range votes {
+		// Skip duplicate votes from the same validator.
+		if _, already := counted[vote.ValidatorAddress]; already {
+			continue
+		}
 		val := valSet.ByAddress(vote.ValidatorAddress)
 		if val == nil {
 			continue
@@ -370,6 +391,7 @@ func (lc *LightClient) UpdateHeader(
 		}
 		copy(sig[:], vote.Sig.Signature)
 		if mldsa.Verify(&pub, payload, sig) == nil {
+			counted[vote.ValidatorAddress] = struct{}{}
 			votePower += val.VotingPower
 		}
 	}

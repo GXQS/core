@@ -92,9 +92,18 @@ func TestSocialRecovery(t *testing.T) {
 	}
 
 	// Create guardian wallets.
-	g1, _ := wallet.Generate(1, nil)
-	g2, _ := wallet.Generate(1, nil)
-	g3, _ := wallet.Generate(1, nil)
+	g1, err := wallet.Generate(1, nil)
+	if err != nil {
+		t.Fatalf("Generate g1: %v", err)
+	}
+	g2, err := wallet.Generate(1, nil)
+	if err != nil {
+		t.Fatalf("Generate g2: %v", err)
+	}
+	g3, err := wallet.Generate(1, nil)
+	if err != nil {
+		t.Fatalf("Generate g3: %v", err)
+	}
 
 	guardians := []wallet.Guardian{
 		{Address: g1.Address(), MLDSAPublicKey: g1.MLDSAPublicKey(), Weight: 1},
@@ -106,7 +115,10 @@ func TestSocialRecovery(t *testing.T) {
 	}
 
 	// Create a replacement wallet.
-	replacement, _ := wallet.Generate(1, nil)
+	replacement, err := wallet.Generate(1, nil)
+	if err != nil {
+		t.Fatalf("Generate replacement: %v", err)
+	}
 	newPubKey := replacement.MLDSAPublicKey()
 
 	// Have two guardians sign the recovery payload.
@@ -140,7 +152,10 @@ func TestSocialRecovery(t *testing.T) {
 }
 
 func TestMLKEMEncapsulateDecapsulate(t *testing.T) {
-	bob, _ := wallet.Generate(1, nil)
+	bob, err := wallet.Generate(1, nil)
+	if err != nil {
+		t.Fatalf("Generate bob: %v", err)
+	}
 
 	encKey := bob.MLKEMEncapsulationKeyObj()
 	ct, ss1, err := wallet.EncryptMessage(encKey)

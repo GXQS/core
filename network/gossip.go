@@ -258,18 +258,22 @@ func (g *GossipNetwork) Receive(env *Envelope) error {
 		}
 	}
 
-	// Update peer last-seen.
+	// Make an immutable snapshot of the peer record before releasing the lock
+	// so that handlers can safely read peer fields (e.g. LastSeen, Address)
+	// without holding the mutex and without data races.
+	var fromSnap *Peer
 	if p, ok := g.peers[env.From]; ok {
 		p.LastSeen = time.Now()
+		cp := *p
+		fromSnap = &cp
 	}
 
 	handlers := g.handlers[env.Type]
-	from := g.peers[env.From]
 	g.mu.Unlock()
 
 	// Dispatch to handlers.
 	for _, h := range handlers {
-		h(env, from)
+		h(env, fromSnap)
 	}
 	return nil
 }

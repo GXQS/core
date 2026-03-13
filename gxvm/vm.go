@@ -522,9 +522,9 @@ func (vm *VM) execute(op Opcode) error {
 		return vm.push(vm.ctx.CallValue)
 
 	case OpCALLER:
-		// Push low 8 bytes of caller address.
+		// Push the low 8 bytes (bytes 24–31) of the caller address.
 		var addrNum uint64
-		for i := 0; i < 8; i++ {
+		for i := 24; i < 32; i++ {
 			addrNum = (addrNum << 8) | uint64(vm.ctx.Caller[i])
 		}
 		return vm.push(addrNum)

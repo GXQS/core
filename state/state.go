@@ -260,6 +260,9 @@ func VerifyProof(root hash.Digest32, proof *MerkleProof) bool {
 	}
 	cur := proof.Leaf
 	for i, sibling := range proof.Path {
+		if proof.Indices[i] != 0 && proof.Indices[i] != 1 {
+			return false // non-canonical index: reject to prevent malleable proofs
+		}
 		if proof.Indices[i] == 0 {
 			cur = hash.MerkleInterior(cur, sibling)
 		} else {

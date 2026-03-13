@@ -102,16 +102,18 @@ func Generate(chainID types.ChainID, random io.Reader) (*Wallet, error) {
 	}, nil
 }
 
-// GenerateFromSeed creates a deterministic Wallet from a 64-byte seed.
+// GenerateFromSeed creates a deterministic Wallet from a seed of at least 64 bytes.
+// The entire seed is incorporated into the KDF so that no byte is silently ignored.
 // The same seed always produces the same keys and address.
 func GenerateFromSeed(chainID types.ChainID, seed []byte) (*Wallet, error) {
 	if len(seed) < 64 {
 		return nil, errors.New("wallet: seed must be at least 64 bytes")
 	}
 
-	// Derive sub-seeds deterministically.
-	mldsaDigest := hash.SHA3256([]byte("mldsa"), seed[:32])
-	mlkemDigest := hash.SHA3512([]byte("mlkem"), seed[32:64])
+	// Hash the entire seed (not a fixed slice) to derive per-algorithm sub-seeds,
+	// ensuring extra bytes beyond 64 are not silently discarded.
+	mldsaDigest := hash.SHA3256([]byte("mldsa"), seed)
+	mlkemDigest := hash.SHA3512([]byte("mlkem"), seed)
 
 	var mldsaSeed [mldsa.SeedSize]byte
 	copy(mldsaSeed[:], mldsaDigest[:])
@@ -308,6 +310,10 @@ func RecoveryPayload(chainID types.ChainID, oldAddr types.Address, newPubKey []b
 // VerifyRecovery checks that enough guardian signatures are present to
 // authorise a wallet recovery operation.
 func (w *Wallet) VerifyRecovery(newPubKey []byte, guardianSigs map[types.Address][]byte) error {
+	if len(newPubKey) != mldsa.PublicKeySize {
+		return fmt.Errorf("wallet: recovery new public key has wrong length %d (want %d)",
+			len(newPubKey), mldsa.PublicKeySize)
+	}
 	payload := RecoveryPayload(w.chainID, w.address, newPubKey)
 	var collectedWeight int
 

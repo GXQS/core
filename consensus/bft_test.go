@@ -39,8 +39,10 @@ func TestConsensusRoundHappyPath(t *testing.T) {
 	height := types.BlockHeight(1)
 	round := uint32(0)
 
-	// Proposer is v1 at height=1, round=0 (index = (1+0)%3 = 1 → v2)
-	// We need to know which validator is the proposer.
+	// Determine the actual proposer for height=1, round=0.
+	// index = (1+0)%3 = 1 → the second validator in the power-sorted set.
+	// All three validators have equal power (100), so stable sort preserves
+	// insertion order; index 1 is v2 ("bob").
 	proposer := valSet.Proposer(height, round)
 	if proposer == nil {
 		t.Fatal("no proposer selected")
