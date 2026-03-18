@@ -20,7 +20,8 @@ services:
       GXQS_LOG_LEVEL: "${GXQS_LOG_LEVEL:-info}"
       GXQS_BLOCK_TIME_MS: "${GXQS_BLOCK_TIME_MS:-400}"
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/healthz || exit 1"]
+      # Uses the in-image healthcheck binary (no shell or wget needed in distroless).
+      test: ["CMD", "/usr/local/bin/healthcheck"]
       interval: 30s
       timeout: 5s
       retries: 3

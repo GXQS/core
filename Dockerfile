@@ -1,5 +1,5 @@
 # ── Stage 1: builder ────────────────────────────────────────────────────────
-FROM golang:1.24-alpine AS builder
+FROM golang:1.25-alpine AS builder
 
 # Install build tools needed by CGO dependencies (circl uses pure-Go, so
 # we only need git for module resolution).
@@ -19,13 +19,20 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
     go build -trimpath -ldflags="-s -w" \
     -o /out/gxqsd ./cmd/gxqsd
 
+# Build the in-image health-check probe (used as Docker HEALTHCHECK CMD so
+# that no shell or wget is needed in the distroless runner).
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+    go build -trimpath -ldflags="-s -w" \
+    -o /out/healthcheck ./cmd/healthcheck
+
 # ── Stage 2: runner ──────────────────────────────────────────────────────────
 FROM gcr.io/distroless/static-debian12:nonroot AS runner
 
 # Copy CA certificates so outbound TLS connections work.
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 
-COPY --from=builder /out/gxqsd /usr/local/bin/gxqsd
+COPY --from=builder /out/gxqsd      /usr/local/bin/gxqsd
+COPY --from=builder /out/healthcheck /usr/local/bin/healthcheck
 
 # P2P port
 EXPOSE 26656
