@@ -1,0 +1,19 @@
+# Build outputs
+/gxqsd
+/bin/
+*.exe
+
+# Environment overrides (keep .env.example committed)
+.env
+
+# Go test cache and coverage
+*.test
+*.out
+coverage.html
+
+# Editor / OS artefacts
+.DS_Store
+*.swp
+*.swo
+.idea/
+.vscode/
