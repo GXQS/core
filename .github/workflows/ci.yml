@@ -36,4 +36,6 @@ jobs:
         run: go build ./...
 
       - name: Test
-        run: go test ./... -timeout 120s -race -count=1
+        # crypto/slhdsa and wallet are slow under the race detector (~170s and
+        # ~60s respectively); 600s gives ample headroom for the full suite.
+        run: go test ./... -timeout 600s -race -count=1
