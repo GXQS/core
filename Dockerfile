@@ -1,0 +1,35 @@
+# ── Stage 1: builder ────────────────────────────────────────────────────────
+FROM golang:1.24-alpine AS builder
+
+# Install build tools needed by CGO dependencies (circl uses pure-Go, so
+# we only need git for module resolution).
+RUN apk add --no-cache git ca-certificates
+
+WORKDIR /src
+
+# Cache module downloads before copying the full source tree so that the layer
+# is reused when only source files change.
+COPY go.mod go.sum ./
+RUN go mod download && go mod verify
+
+COPY . .
+
+# Build the gxqsd binary with full optimisations and no debug symbols.
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+    go build -trimpath -ldflags="-s -w" \
+    -o /out/gxqsd ./cmd/gxqsd
+
+# ── Stage 2: runner ──────────────────────────────────────────────────────────
+FROM gcr.io/distroless/static-debian12:nonroot AS runner
+
+# Copy CA certificates so outbound TLS connections work.
+COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
+
+COPY --from=builder /out/gxqsd /usr/local/bin/gxqsd
+
+# P2P port
+EXPOSE 26656
+# HTTP API port
+EXPOSE 8080
+
+ENTRYPOINT ["/usr/local/bin/gxqsd"]
