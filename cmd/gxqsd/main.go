@@ -1,8 +1,8 @@
 // Command gxqsd is the GXQS full-node daemon.
 //
 // It reads configuration from environment variables (see .env.example),
-// bootstraps a GXQS node with a fresh genesis validator key, starts an HTTP
-// API server, and runs until it receives SIGINT or SIGTERM.
+// bootstraps a GXQS node with a validator key, starts an HTTP API server,
+// and runs until it receives SIGINT or SIGTERM.
 //
 // Usage:
 //
@@ -10,19 +10,24 @@
 //
 // Implemented environment variables:
 //
-//	GXQS_CHAIN_ID       Chain ID (default: 1)
-//	GXQS_LISTEN_ADDR    P2P listen address — reserved for future P2P layer (default: 0.0.0.0:26656)
-//	GXQS_API_ADDR       HTTP API listen address (default: 0.0.0.0:8080)
-//	GXQS_LOG_LEVEL      Log level: debug|info|warn|error (default: info)
+//	GXQS_CHAIN_ID         Chain ID (default: 1)
+//	GXQS_LISTEN_ADDR      P2P listen address — reserved for future P2P layer (default: 0.0.0.0:26656)
+//	GXQS_API_ADDR         HTTP API listen address (default: 0.0.0.0:8080)
+//	GXQS_LOG_LEVEL        Log level: debug|info|warn|error (default: info)
+//	GXQS_VALIDATOR_SEED   Hex-encoded 32-byte seed for the validator ML-DSA key.
+//	                      If unset, a fresh random seed is generated each run
+//	                      (ephemeral identity — not suitable for production).
 //
-// Additional variables listed in .env.example (GXQS_VALIDATOR_SEED,
-// GXQS_PEERS, GXQS_BLOCK_TIME_MS) are reserved for future use.
+// Additional variables listed in .env.example (GXQS_PEERS, GXQS_BLOCK_TIME_MS)
+// are reserved for future use.
 package main
 
 import (
 	"context"
 	"crypto/rand"
+	"encoding/hex"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -49,12 +54,31 @@ func main() {
 		"api", apiAddr,
 	)
 
-	// Generate a fresh validator key for this run.  In production, load from
-	// a persisted key file or HSM.
+	// Determine the validator seed.  If GXQS_VALIDATOR_SEED is set it must be
+	// a hex string encoding exactly mldsa.SeedSize (32) bytes; that seed is
+	// used deterministically so the node identity survives restarts.
+	// When the variable is unset or empty a fresh random seed is generated,
+	// which is suitable for testing but not for production validators.
 	var seed [mldsa.SeedSize]byte
-	if _, err := rand.Read(seed[:]); err != nil {
-		slog.Error("failed to generate validator seed", "err", err)
-		os.Exit(1)
+	if seedHex := os.Getenv("GXQS_VALIDATOR_SEED"); seedHex != "" {
+		b, err := hex.DecodeString(seedHex)
+		if err != nil {
+			slog.Error("GXQS_VALIDATOR_SEED is not valid hex", "err", err)
+			os.Exit(1)
+		}
+		if len(b) != mldsa.SeedSize {
+			slog.Error("GXQS_VALIDATOR_SEED has wrong length",
+				"want", mldsa.SeedSize, "got", len(b))
+			os.Exit(1)
+		}
+		copy(seed[:], b)
+		slog.Info("loaded validator seed from GXQS_VALIDATOR_SEED")
+	} else {
+		if _, err := rand.Read(seed[:]); err != nil {
+			slog.Error("failed to generate validator seed", "err", err)
+			os.Exit(1)
+		}
+		slog.Info("generated ephemeral validator seed (set GXQS_VALIDATOR_SEED for a persistent identity)")
 	}
 	kp, err := mldsa.GenerateKey(seed)
 	if err != nil {
@@ -90,7 +114,11 @@ func main() {
 	slog.Info("node created", "height", n.Height())
 
 	// Start the HTTP API server.
-	srv := startAPIServer(apiAddr, n)
+	srv, err := startAPIServer(apiAddr, n)
+	if err != nil {
+		slog.Error("failed to start HTTP API", "addr", apiAddr, "err", err)
+		os.Exit(1)
+	}
 
 	// Wait for shutdown signal.
 	quit := make(chan os.Signal, 1)
@@ -105,14 +133,16 @@ func main() {
 	}
 }
 
-// startAPIServer launches the HTTP API server in a background goroutine and
-// returns the *http.Server so the caller can shut it down gracefully.
+// startAPIServer binds the listening socket, launches the HTTP API server in
+// a background goroutine, and returns the *http.Server so the caller can shut
+// it down gracefully.  The listener is bound synchronously before returning so
+// any "address already in use" error surfaces immediately (fail-fast).
 //
 // Endpoints:
 //
 //	GET /healthz  — liveness probe; returns 200 OK with body "ok"
 //	GET /status   — returns current chain height as plain text
-func startAPIServer(addr string, n *node.Node) *http.Server {
+func startAPIServer(addr string, n *node.Node) (*http.Server, error) {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -131,8 +161,14 @@ func startAPIServer(addr string, n *node.Node) *http.Server {
 		}
 	})
 
+	// Pre-bind so that a port-in-use error is returned synchronously rather
+	// than silently swallowed inside a goroutine.
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+
 	srv := &http.Server{
-		Addr:         addr,
 		Handler:      mux,
 		ReadTimeout:  5 * time.Second,
 		WriteTimeout: 5 * time.Second,
@@ -141,16 +177,15 @@ func startAPIServer(addr string, n *node.Node) *http.Server {
 
 	go func() {
 		slog.Info("HTTP API listening", "addr", addr)
-		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
 			slog.Error("HTTP API error", "err", err)
 		}
 	}()
 
-	return srv
+	return srv, nil
 }
 
-// uint64str converts a uint64 to its decimal string representation without
-// importing strconv at the call site.
+// uint64str converts a uint64 to its decimal string representation.
 func uint64str(n uint64) string {
 	return strconv.FormatUint(n, 10)
 }

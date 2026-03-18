@@ -9,11 +9,14 @@
 //	HEALTHCHECK CMD ["/usr/local/bin/healthcheck"]
 //
 // The target address defaults to http://localhost:8080/healthz and can be
-// overridden via GXQS_API_ADDR.
+// overridden via GXQS_API_ADDR.  When gxqsd binds to 0.0.0.0 (all interfaces),
+// 0.0.0.0 is automatically replaced with 127.0.0.1 so the probe reaches the
+// loopback listener.
 package main
 
 import (
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"time"
@@ -23,6 +26,17 @@ func main() {
 	addr := os.Getenv("GXQS_API_ADDR")
 	if addr == "" {
 		addr = "localhost:8080"
+	}
+	// Replace a wildcard bind host with the loopback address so the probe can
+	// reach the server when GXQS_API_ADDR is set to a listen-all address like
+	// 0.0.0.0:8080 or [::]:8080.
+	if host, port, err := net.SplitHostPort(addr); err == nil {
+		switch host {
+		case "0.0.0.0":
+			addr = "127.0.0.1:" + port
+		case "::":
+			addr = "[::1]:" + port
+		}
 	}
 	url := "http://" + addr + "/healthz"
 
