@@ -17,10 +17,10 @@ services:
       - "8080:8080"     # HTTP API
     environment:
       GXQS_CHAIN_ID: "${GXQS_CHAIN_ID:-1}"
-      GXQS_LISTEN_ADDR: "0.0.0.0:26656"
+      GXQS_LISTEN_ADDR: "${GXQS_LISTEN_ADDR:-0.0.0.0:26656}"
       # Server binds to all interfaces; healthcheck probe rewrites 0.0.0.0 to
       # 127.0.0.1 internally so it reaches the loopback listener.
-      GXQS_API_ADDR: "0.0.0.0:8080"
+      GXQS_API_ADDR: "${GXQS_API_ADDR:-0.0.0.0:8080}"
       GXQS_LOG_LEVEL: "${GXQS_LOG_LEVEL:-info}"
       GXQS_BLOCK_TIME_MS: "${GXQS_BLOCK_TIME_MS:-400}"
     healthcheck:

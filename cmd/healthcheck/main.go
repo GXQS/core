@@ -32,7 +32,7 @@ func main() {
 	// 0.0.0.0:8080 or [::]:8080.
 	if host, port, err := net.SplitHostPort(addr); err == nil {
 		switch host {
-		case "0.0.0.0":
+		case "0.0.0.0", "":
 			addr = "127.0.0.1:" + port
 		case "::":
 			addr = "[::1]:" + port

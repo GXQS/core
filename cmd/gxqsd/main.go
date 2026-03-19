@@ -114,17 +114,23 @@ func main() {
 	slog.Info("node created", "height", n.Height())
 
 	// Start the HTTP API server.
-	srv, err := startAPIServer(apiAddr, n)
+	srv, srvErr, err := startAPIServer(apiAddr, n)
 	if err != nil {
 		slog.Error("failed to start HTTP API", "addr", apiAddr, "err", err)
 		os.Exit(1)
 	}
 
-	// Wait for shutdown signal.
+	// Wait for a shutdown signal or an unexpected API server failure.
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
-	sig := <-quit
-	slog.Info("shutting down", "signal", sig)
+
+	select {
+	case sig := <-quit:
+		slog.Info("shutting down", "signal", sig)
+	case err := <-srvErr:
+		slog.Error("HTTP API failed unexpectedly", "err", err)
+		os.Exit(1)
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -134,15 +140,20 @@ func main() {
 }
 
 // startAPIServer binds the listening socket, launches the HTTP API server in
-// a background goroutine, and returns the *http.Server so the caller can shut
-// it down gracefully.  The listener is bound synchronously before returning so
-// any "address already in use" error surfaces immediately (fail-fast).
+// a background goroutine, and returns the *http.Server and a receive-only
+// error channel.  The listener is bound synchronously before returning so any
+// "address already in use" error surfaces immediately (fail-fast).
+//
+// If the background goroutine encounters any error other than
+// http.ErrServerClosed it sends that error on the returned channel; the caller
+// should select on it alongside its shutdown signal and exit non-zero so the
+// container or init system can restart the process.
 //
 // Endpoints:
 //
 //	GET /healthz  — liveness probe; returns 200 OK with body "ok"
 //	GET /status   — returns current chain height as plain text
-func startAPIServer(addr string, n *node.Node) (*http.Server, error) {
+func startAPIServer(addr string, n *node.Node) (*http.Server, <-chan error, error) {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -165,7 +176,7 @@ func startAPIServer(addr string, n *node.Node) (*http.Server, error) {
 	// than silently swallowed inside a goroutine.
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	srv := &http.Server{
@@ -175,14 +186,16 @@ func startAPIServer(addr string, n *node.Node) (*http.Server, error) {
 		IdleTimeout:  30 * time.Second,
 	}
 
+	errCh := make(chan error, 1)
 	go func() {
 		slog.Info("HTTP API listening", "addr", addr)
 		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
 			slog.Error("HTTP API error", "err", err)
+			errCh <- err
 		}
 	}()
 
-	return srv, nil
+	return srv, errCh, nil
 }
 
 // uint64str converts a uint64 to its decimal string representation.
