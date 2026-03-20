@@ -8,37 +8,23 @@ import (
 	"github.com/gxqs/core/consensus"
 )
 
-// shortTimeout replaces FinalityTimeout with a much smaller value so tests
-// do not have to wait 2 seconds. We use 50 ms throughout.
+// testTimeout is a short duration used in place of FinalityTimeout so that
+// timer-driven tests complete quickly.
 const testTimeout = 50 * time.Millisecond
 
-// newFastPacemaker creates a pacemaker whose internal timer will fire after
-// testTimeout rather than FinalityTimeout. Because time.AfterFunc is used
-// internally we substitute the callback-driven design by wiring through a
-// helper that overrides the wait period at test time.
-//
-// NOTE: the test is written against the public API — it starts the pacemaker,
-// waits for a callback, and checks view advancement — rather than against the
-// internal timer duration. This makes the tests stable regardless of how the
-// pacemaker timer is implemented.
 func TestPacemakerTimeoutTriggersViewChange(t *testing.T) {
 	var called int64
 	var gotView uint64
 
-	// Fire the callback with a 50 ms deadline.
 	pm := consensus.NewPacemaker(func(newView uint64) {
 		atomic.StoreInt64(&called, 1)
 		atomic.StoreUint64(&gotView, newView)
 	})
 	pm.Start()
 
-	// The real FinalityTimeout is 2 s; we cannot wait that long in a unit
-	// test. Instead we manually invoke the view change path by calling
-	// ForceViewChange (a test-only helper exported by the pacemaker).
+	// ForceViewChange immediately advances the view and fires the callback
+	// synchronously in the caller's goroutine.
 	pm.ForceViewChange()
-
-	// Give the goroutine a moment.
-	time.Sleep(5 * time.Millisecond)
 
 	if atomic.LoadInt64(&called) == 0 {
 		t.Fatal("onViewChange callback was not called after ForceViewChange")
@@ -52,6 +38,67 @@ func TestPacemakerTimeoutTriggersViewChange(t *testing.T) {
 	pm.Stop()
 }
 
+// TestPacemakerTimerDrivenViewChange validates the real timer-driven path by
+// using NewPacemakerWithTimeout with a short duration so the test does not
+// have to wait 2 seconds.
+func TestPacemakerTimerDrivenViewChange(t *testing.T) {
+	var called int64
+	var gotView uint64
+
+	pm := consensus.NewPacemakerWithTimeout(func(newView uint64) {
+		atomic.StoreInt64(&called, 1)
+		atomic.StoreUint64(&gotView, newView)
+	}, testTimeout)
+	pm.Start()
+
+	// Wait for the timer goroutine to fire; bound the wait so the test fails
+	// clearly rather than hanging if the timer is broken.
+	deadline := time.Now().Add(testTimeout + 200*time.Millisecond)
+	for {
+		if atomic.LoadInt64(&called) != 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("onViewChange was not called within %v", testTimeout+200*time.Millisecond)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	if v := atomic.LoadUint64(&gotView); v != 1 {
+		t.Fatalf("timer-driven view change: got view=%d want 1", v)
+	}
+	if pm.View() != 1 {
+		t.Fatalf("Pacemaker.View() = %d, want 1", pm.View())
+	}
+	pm.Stop()
+}
+
+// TestPacemakerTimerConsecutiveFires verifies that consecutive timer fires each
+// advance the view by exactly 1 with no double-counting (validates the
+// generation-counter fix for the timer-race condition).
+func TestPacemakerTimerConsecutiveFires(t *testing.T) {
+	var callCount int64
+	pm := consensus.NewPacemakerWithTimeout(func(_ uint64) {
+		atomic.AddInt64(&callCount, 1)
+	}, testTimeout)
+	pm.Start()
+
+	// Wait for exactly 2 timer fires (2× testTimeout + slack).
+	time.Sleep(2*testTimeout + 30*time.Millisecond)
+	pm.Stop()
+
+	// Give any in-flight goroutine time to complete.
+	time.Sleep(5 * time.Millisecond)
+
+	got := atomic.LoadInt64(&callCount)
+	if got != 2 {
+		t.Fatalf("expected exactly 2 timer-driven view changes, got %d", got)
+	}
+	if pm.View() != 2 {
+		t.Fatalf("View() = %d, want 2", pm.View())
+	}
+}
+
 func TestPacemakerRepeatedViewChangesNoPanic(t *testing.T) {
 	var count int64
 	pm := consensus.NewPacemaker(func(_ uint64) {
@@ -61,7 +108,6 @@ func TestPacemakerRepeatedViewChangesNoPanic(t *testing.T) {
 	for i := 0; i < 100; i++ {
 		pm.ForceViewChange()
 	}
-	time.Sleep(5 * time.Millisecond)
 	if pm.View() != 100 {
 		t.Fatalf("expected view=100 after 100 forced changes, got %d", pm.View())
 	}
@@ -108,7 +154,6 @@ func TestPacemakerViewAdvancesAfterReset(t *testing.T) {
 	pm := consensus.NewPacemaker(nil)
 	pm.Start()
 	pm.ForceViewChange()
-	time.Sleep(2 * time.Millisecond)
 	if pm.View() != 1 {
 		t.Fatalf("view after first change: got %d want 1", pm.View())
 	}

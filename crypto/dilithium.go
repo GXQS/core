@@ -37,9 +37,11 @@ func (d *DilithiumSigner) Sign(msg []byte) (Signature, error) {
 	return sig[:], nil
 }
 
-// PublicKey implements Signer. Returns the serialised ML-DSA-65 public key.
+// PublicKey implements Signer. Returns a copy of the serialised ML-DSA-65 public key.
 func (d *DilithiumSigner) PublicKey() PublicKey {
-	return d.pub[:]
+	pk := make([]byte, mldsa.PublicKeySize)
+	copy(pk, d.pub[:])
+	return pk
 }
 
 // Verify implements Verifier using ML-DSA-65.
@@ -80,7 +82,7 @@ type KeySizeError struct {
 
 func (e *KeySizeError) Error() string {
 	return "crypto: " + e.Name + " has wrong size: expected " +
-		itoa(e.Expected) + " got " + itoa(e.Got)
+		itoa(e.Expected) + ", got " + itoa(e.Got)
 }
 
 // itoa converts an integer to its decimal string representation without

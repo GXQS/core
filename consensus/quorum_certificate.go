@@ -56,9 +56,14 @@ func (qc *QuorumCertificate) AddSignature(val []byte, sig []byte) error {
 		return fmt.Errorf("consensus: QC signature too long: %d > %d",
 			len(sig), PQCSigMaxBytes)
 	}
+	// Copy the input slices so the QC remains immutable even if the caller
+	// later mutates or reuses the original buffers (common when decoding
+	// network messages).
+	valCopy := append([]byte(nil), val...)
+	sigCopy := append([]byte(nil), sig...)
 	qc.Signatures = append(qc.Signatures, PartialSig{
-		Validator: val,
-		Sig:       sig,
+		Validator: valCopy,
+		Sig:       sigCopy,
 	})
 	return nil
 }

@@ -108,6 +108,31 @@ func TestNaiveAggregatorRejectsEmpty(t *testing.T) {
 	}
 }
 
+func TestQCAddSignatureIsolatesInputBuffers(t *testing.T) {
+	qc := &consensus.QuorumCertificate{View: 1, BlockHash: make([]byte, 32)}
+
+	pub := make([]byte, mldsa.PublicKeySize)
+	pub[0] = 0xAA
+	sig := make([]byte, mldsa.SignatureSize)
+	sig[0] = 0xBB
+
+	if err := qc.AddSignature(pub, sig); err != nil {
+		t.Fatalf("AddSignature: %v", err)
+	}
+
+	// Mutate the original slices after insertion.
+	pub[0] = 0x00
+	sig[0] = 0x00
+
+	// The stored entries must be unaffected by the mutation.
+	if qc.Signatures[0].Validator[0] != 0xAA {
+		t.Fatal("AddSignature should have copied the validator key; mutation affected stored value")
+	}
+	if qc.Signatures[0].Sig[0] != 0xBB {
+		t.Fatal("AddSignature should have copied the signature; mutation affected stored value")
+	}
+}
+
 func TestPQCSigBoundsConsistency(t *testing.T) {
 	// Import types inline to keep this file self-contained at package level.
 	// The test verifies the size-bound constants used by QC are consistent

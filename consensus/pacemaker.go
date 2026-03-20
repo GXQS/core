@@ -17,6 +17,15 @@ const FinalityTimeout = 2 * time.Second
 // engine can broadcast a view-change message.  The timer is automatically
 // reset on each view change so progress can continue in the next round.
 //
+// Callback dispatch:
+//   - When the internal timer fires, onViewChange is called from the timer
+//     goroutine.
+//   - When ForceViewChange is called explicitly, onViewChange is called
+//     synchronously in the caller's goroutine.
+//
+// In both cases callers must ensure the callback is safe to call from any
+// goroutine.
+//
 // Usage:
 //
 //	pm := NewPacemaker(func(view uint64) {
@@ -28,17 +37,27 @@ const FinalityTimeout = 2 * time.Second
 //	// on explicit stop:
 //	pm.Stop()
 type Pacemaker struct {
-	mu          sync.Mutex
-	currentView uint64
-	timer       *time.Timer
+	mu           sync.Mutex
+	currentView  uint64
+	timer        *time.Timer
+	generation   uint64 // incremented on every timer restart; stale callbacks are ignored
+	timeout      time.Duration
 	onViewChange func(newView uint64)
-	stopped     bool
+	stopped      bool
 }
 
-// NewPacemaker creates a new Pacemaker. onViewChange is called from a
-// goroutine each time a view change is triggered; it may be nil.
+// NewPacemaker creates a new Pacemaker using the standard FinalityTimeout of
+// 2 seconds. onViewChange is called each time a view change occurs; it may
+// be nil.
 func NewPacemaker(onViewChange func(newView uint64)) *Pacemaker {
-	return &Pacemaker{onViewChange: onViewChange}
+	return &Pacemaker{onViewChange: onViewChange, timeout: FinalityTimeout}
+}
+
+// NewPacemakerWithTimeout creates a Pacemaker with a custom timeout duration.
+// This is primarily useful for tests that need a shorter timeout than the
+// production 2-second value.
+func NewPacemakerWithTimeout(onViewChange func(newView uint64), timeout time.Duration) *Pacemaker {
+	return &Pacemaker{onViewChange: onViewChange, timeout: timeout}
 }
 
 // Start begins the FinalityTimeout countdown for the current view.
@@ -47,12 +66,10 @@ func NewPacemaker(onViewChange func(newView uint64)) *Pacemaker {
 func (p *Pacemaker) Start() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.stopped {
+	if p.stopped || p.timer != nil {
 		return
 	}
-	if p.timer == nil {
-		p.timer = time.AfterFunc(FinalityTimeout, p.handleTimeout)
-	}
+	p.restartTimer()
 }
 
 // Reset restarts the timeout countdown, typically called when the current
@@ -64,11 +81,7 @@ func (p *Pacemaker) Reset() {
 	if p.stopped {
 		return
 	}
-	if p.timer != nil {
-		p.timer.Reset(FinalityTimeout)
-	} else {
-		p.timer = time.AfterFunc(FinalityTimeout, p.handleTimeout)
-	}
+	p.restartTimer()
 }
 
 // Stop permanently cancels the pacemaker. A stopped pacemaker ignores all
@@ -92,6 +105,7 @@ func (p *Pacemaker) View() uint64 {
 // ForceViewChange immediately advances to the next view without waiting for
 // the timer to expire. This is the path taken when the consensus engine
 // receives a view-change quorum from its peers, or when triggered by tests.
+// The onViewChange callback is called synchronously in the caller's goroutine.
 func (p *Pacemaker) ForceViewChange() {
 	p.mu.Lock()
 	if p.stopped {
@@ -100,10 +114,8 @@ func (p *Pacemaker) ForceViewChange() {
 	}
 	p.currentView++
 	newView := p.currentView
-	// Reset the timer so the new view has a fresh 2 s budget.
-	if p.timer != nil {
-		p.timer.Reset(FinalityTimeout)
-	}
+	// Restart the timer so the new view gets a fresh budget.
+	p.restartTimer()
 	cb := p.onViewChange
 	p.mu.Unlock()
 
@@ -112,18 +124,36 @@ func (p *Pacemaker) ForceViewChange() {
 	}
 }
 
-// handleTimeout is invoked by the internal timer when FinalityTimeout elapses.
-// It increments the view, resets the timer, and fires the callback.
-func (p *Pacemaker) handleTimeout() {
+// restartTimer stops any existing timer and creates a new one for the current
+// generation.  Every new timer closure captures a unique generation token so
+// stale callbacks (goroutines queued before a Stop/Reset) can detect that they
+// are no longer current and exit early without advancing the view.
+//
+// Must be called with p.mu held.
+func (p *Pacemaker) restartTimer() {
+	if p.timer != nil {
+		p.timer.Stop()
+	}
+	p.generation++
+	gen := p.generation
+	d := p.timeout
+	p.timer = time.AfterFunc(d, func() { p.timerFired(gen) })
+}
+
+// timerFired is called by the timer goroutine when the timeout elapses for
+// generation gen.  If the pacemaker has been stopped or the generation has
+// changed (meaning a Reset or ForceViewChange already replaced this timer),
+// the call is silently discarded.
+func (p *Pacemaker) timerFired(gen uint64) {
 	p.mu.Lock()
-	if p.stopped {
+	if p.stopped || p.generation != gen {
 		p.mu.Unlock()
 		return
 	}
 	p.currentView++
 	newView := p.currentView
-	// Restart the timer for the next view immediately so progress continues.
-	p.timer.Reset(FinalityTimeout)
+	// Restart the timer for the next view immediately.
+	p.restartTimer()
 	cb := p.onViewChange
 	p.mu.Unlock()
 

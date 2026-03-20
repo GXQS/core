@@ -10,9 +10,9 @@
 #
 # ---
 # What is checked (hard failures):
-#   1. No classical-crypto identifiers (ecdsa, "crypto/rsa", secp256k1) in any
-#      Go source file in the consensus-critical packages (consensus, types,
-#      network, node, crypto).
+#   1. No classical-crypto identifiers (ecdsa, "crypto/rsa", secp256k1,
+#      "crypto/elliptic") in any Go source file in the consensus-critical
+#      packages (consensus, types, network, node, crypto).
 #   2. The FinalityTimeout constant is defined and equals "2 * time.Second" in
 #      the consensus package.
 #   3. The PQCSigMinBytes / PQCSigMaxBytes constants are defined in the
