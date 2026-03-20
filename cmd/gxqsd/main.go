@@ -32,6 +32,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -60,7 +61,7 @@ func main() {
 	// When the variable is unset or empty a fresh random seed is generated,
 	// which is suitable for testing but not for production validators.
 	var seed [mldsa.SeedSize]byte
-	if seedHex := os.Getenv("GXQS_VALIDATOR_SEED"); seedHex != "" {
+	if seedHex := strings.TrimSpace(os.Getenv("GXQS_VALIDATOR_SEED")); seedHex != "" {
 		b, err := hex.DecodeString(seedHex)
 		if err != nil {
 			slog.Error("GXQS_VALIDATOR_SEED is not valid hex", "err", err)
@@ -180,10 +181,12 @@ func startAPIServer(addr string, n *node.Node) (*http.Server, <-chan error, erro
 	}
 
 	srv := &http.Server{
-		Handler:      mux,
-		ReadTimeout:  5 * time.Second,
-		WriteTimeout: 5 * time.Second,
-		IdleTimeout:  30 * time.Second,
+		Handler:           mux,
+		ReadHeaderTimeout: 2 * time.Second,
+		ReadTimeout:       5 * time.Second,
+		WriteTimeout:      5 * time.Second,
+		IdleTimeout:       30 * time.Second,
+		ErrorLog:          slog.NewLogLogger(slog.Default().Handler(), slog.LevelError),
 	}
 
 	errCh := make(chan error, 1)

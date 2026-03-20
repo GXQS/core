@@ -14,14 +14,20 @@ RUN go mod download && go mod verify
 
 COPY . .
 
+# Accept the target platform injected by `docker build --platform` /
+# `docker buildx build`.  Falling back to the builder's native OS/arch keeps
+# plain `docker build` working without explicit flags.
+ARG TARGETOS=linux
+ARG TARGETARCH=amd64
+
 # Build the gxqsd binary with full optimisations and no debug symbols.
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
     go build -trimpath -ldflags="-s -w" \
     -o /out/gxqsd ./cmd/gxqsd
 
 # Build the in-image health-check probe (used as Docker HEALTHCHECK CMD so
 # that no shell or wget is needed in the distroless runner).
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
     go build -trimpath -ldflags="-s -w" \
     -o /out/healthcheck ./cmd/healthcheck
 

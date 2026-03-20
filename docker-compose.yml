@@ -8,10 +8,11 @@ services:
     image: gxqs/core:latest
     container_name: gxqsd
     restart: unless-stopped
-    # env_file is intentionally omitted: copy .env.example to .env if you want
-    # to override defaults, then add `env_file: .env` here.  Without it the
-    # defaults in environment: below are used, so `docker compose up` works
-    # out of the box without any setup.
+    # env_file is intentionally omitted. Docker Compose automatically loads a
+    # local .env for ${VAR} / ${VAR:-default} substitution, so values in .env
+    # or the host environment already override the defaults in environment:
+    # below. Add `env_file: .env` only if you also want those variables injected
+    # into the container environment at runtime.
     ports:
       - "26656:26656"   # P2P
       - "8080:8080"     # HTTP API
