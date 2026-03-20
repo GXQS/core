@@ -128,6 +128,19 @@ func (tx *Transaction) signingPayload() []byte {
 // SigningPayload returns the bytes that should be signed for this transaction.
 func (tx *Transaction) SigningPayload() []byte { return tx.signingPayload() }
 
+// PQC signature size bounds for block header validation.
+// The lower bound is generous enough to accommodate current (ML-DSA-65:
+// 3 309 bytes) and near-future parameter sets.  The upper bound prevents
+// malformed / oversized entries from being accepted.
+const (
+	// MinPQCSignatureBytes is the minimum acceptable byte length for a
+	// PQC signature stored in a block header.
+	MinPQCSignatureBytes = 2000
+	// MaxPQCSignatureBytes is the maximum acceptable byte length for a
+	// PQC signature stored in a block header.
+	MaxPQCSignatureBytes = 5120
+)
+
 // BlockHeader contains the metadata for a GXQS block.
 type BlockHeader struct {
 	// ChainID identifies the chain.
@@ -146,6 +159,31 @@ type BlockHeader struct {
 	ProposerAddress Address
 	// Round is the BFT round in which this block was proposed.
 	Round uint32
+	// ProposerSignature is the proposer's PQC signature over the header ID.
+	// It is dynamically sized (typically ~3.3 KB for ML-DSA-65) and is not
+	// included in the header ID computation.  When non-nil it must be within
+	// [MinPQCSignatureBytes, MaxPQCSignatureBytes].
+	ProposerSignature []byte
+}
+
+// Validate performs a structural check on the block header.
+// It returns an error when the ProposerSignature is present but outside the
+// accepted size bounds [MinPQCSignatureBytes, MaxPQCSignatureBytes].
+// A nil / zero-length ProposerSignature is accepted so that draft and genesis
+// blocks (which carry no signature yet) pass validation.
+func (h *BlockHeader) Validate() error {
+	if len(h.ProposerSignature) == 0 {
+		return nil
+	}
+	if len(h.ProposerSignature) < MinPQCSignatureBytes {
+		return fmt.Errorf("types: ProposerSignature too short: %d < %d",
+			len(h.ProposerSignature), MinPQCSignatureBytes)
+	}
+	if len(h.ProposerSignature) > MaxPQCSignatureBytes {
+		return fmt.Errorf("types: ProposerSignature too long: %d > %d",
+			len(h.ProposerSignature), MaxPQCSignatureBytes)
+	}
+	return nil
 }
 
 // serialise returns the deterministic byte encoding of the header.

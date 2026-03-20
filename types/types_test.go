@@ -1,6 +1,7 @@
 package types_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/gxqs/core/types"
@@ -105,6 +106,46 @@ func TestValidatorSet(t *testing.T) {
 	}
 	if vs.HasQuorum(100) {
 		t.Fatal("100 out of 150 should not have quorum (need strictly >2/3)")
+	}
+}
+
+func TestBlockHeaderValidate(t *testing.T) {
+	// No signature — always valid.
+	hdr := types.BlockHeader{ChainID: 1, Height: 1}
+	if err := hdr.Validate(); err != nil {
+		t.Fatalf("Validate on unsigned header: %v", err)
+	}
+
+	// Valid signature size (ML-DSA-65 is 3309 bytes).
+	hdr.ProposerSignature = make([]byte, 3309)
+	if err := hdr.Validate(); err != nil {
+		t.Fatalf("Validate with valid 3309-byte sig: %v", err)
+	}
+
+	// Too short.
+	hdr.ProposerSignature = make([]byte, 100)
+	if err := hdr.Validate(); err == nil {
+		t.Fatal("Validate should reject too-short signature")
+	} else if !strings.Contains(err.Error(), "too short") {
+		t.Fatalf("expected 'too short' in error, got: %v", err)
+	}
+
+	// Too long.
+	hdr.ProposerSignature = make([]byte, types.MaxPQCSignatureBytes+1)
+	if err := hdr.Validate(); err == nil {
+		t.Fatal("Validate should reject too-long signature")
+	}
+
+	// Exactly at MinPQCSignatureBytes — valid.
+	hdr.ProposerSignature = make([]byte, types.MinPQCSignatureBytes)
+	if err := hdr.Validate(); err != nil {
+		t.Fatalf("Validate at MinPQCSignatureBytes: %v", err)
+	}
+
+	// Exactly at MaxPQCSignatureBytes — valid.
+	hdr.ProposerSignature = make([]byte, types.MaxPQCSignatureBytes)
+	if err := hdr.Validate(); err != nil {
+		t.Fatalf("Validate at MaxPQCSignatureBytes: %v", err)
 	}
 }
 
