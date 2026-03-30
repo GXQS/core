@@ -1,0 +1,12 @@
+# Build artifacts
+bin/
+gxqsd
+
+# Go build cache
+*.test
+*.out
+
+# Editor
+.idea/
+.vscode/
+*.swp

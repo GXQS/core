@@ -118,17 +118,64 @@ GXQS integrates **NIST‑standardized PQC algorithms** directly into consensus, 
 # 📂 Repository Structure
 
 ```
-gxqs/
-│
-├── core/                 # Consensus, networking, PQC primitives
-├── gxvm/                 # Quantum-inspired smart contract VM
-├── wallet/               # Smart wallet SDK + PQC key manager
-├── node/                 # Full node + light client
+core/
+├── cmd/gxqsd/        # Node daemon entrypoint (gxqsd binary)
+├── config/           # Node, network and consensus configuration
+├── consensus/        # PQC-BFT engine (proposal/prevote/precommit/finalize)
+├── crypto/
+│   ├── hash/         # SHA3-256 / SHAKE / Merkle helpers
+│   ├── mldsa/        # ML-DSA-65 (Dilithium) signing
+│   ├── mlkem/        # ML-KEM-768 (Kyber) key encapsulation
+│   └── slhdsa/       # SLH-DSA (SPHINCS+) fallback signatures
+├── gxvm/             # Deterministic VM: bytecode interpreter, gas, VRF
+├── mempool/          # Priority mempool (gas-price ordered, TTL, dedup)
+├── network/          # PQC-authenticated gossip layer
+├── node/             # Full node + LightClient
+├── rpc/              # HTTP JSON-RPC: SubmitTx, GetBlock, GetState, Events
+├── state/            # World state, Merkle proofs, snapshots
+├── tests/            # End-to-end integration tests
+├── benchmarks/       # TPS / latency / crypto benchmarks
+├── types/            # Core types: Block, Tx, Validator, Address
+├── wallet/           # Multi-PQC wallet (ML-DSA + ML-KEM + SLH-DSA)
 ├── docs/
-│   ├── ui/               # UI screenshots
-│   ├── whitepaper/
-│   └── specs/
+│   ├── specs/
+│   └── whitepaper/
+├── Makefile          # build / test / run targets
 └── README.md
+```
+
+## 🔧 Building & Running
+
+### Prerequisites
+
+- Go 1.25+
+
+### Build
+
+```sh
+make build          # compile all packages + gxqsd binary
+go build ./...      # or standard go tooling
+```
+
+### Test
+
+```sh
+make test           # full test suite (all packages)
+go test ./...       # or standard go test
+```
+
+### Run a single-validator node
+
+```sh
+make run            # starts gxqsd with validator on 127.0.0.1:8545 (RPC)
+# or
+./bin/gxqsd -validator -chain-id 1 -rpc-addr 127.0.0.1:8545
+```
+
+### Benchmarks
+
+```sh
+make bench          # runs TPS + crypto benchmarks
 ```
 
 ---

@@ -240,6 +240,19 @@ func (n *Node) StateRoot() types.Hash32 {
 	return n.world.Root()
 }
 
+// DryRunStateRoot computes the SHA3 Merkle root that would result from
+// applying txs to the current world state without mutating it.
+// This is useful when constructing a block header before calling CommitBlock.
+func (n *Node) DryRunStateRoot(txs []*types.Transaction) types.Hash32 {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	snap := n.world.Snapshot()
+	blk := &types.Block{Transactions: txs}
+	root := n.world.ApplyBlock(blk, 0)
+	n.world.Restore(snap)
+	return root
+}
+
 // Network returns the gossip network instance, or nil for observer nodes.
 func (n *Node) Network() *network.GossipNetwork { return n.net }
 
