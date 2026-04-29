@@ -32,7 +32,7 @@ import (
 )
 
 // DefaultSnapshotInterval is the number of blocks between consecutive state
-// snapshots (10 000 blocks).
+// snapshots (10,000 blocks).
 const DefaultSnapshotInterval types.BlockHeight = 10_000
 
 // MMR is a thread-safe Merkle Mountain Range accumulator over block IDs.

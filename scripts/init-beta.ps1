@@ -208,7 +208,7 @@ $genesis = [ordered]@{
     validator_count   = $ValidatorCount
     validators        = $validators
     pqc_scheme        = "ML-DSA-65"
-    block_time_target = "400ms"
+    block_time_target = "400ms"  # midpoint of the 300ms-500ms production target range
     note              = "Production Beta – populate validator PQC public keys before deployment"
 } | ConvertTo-Json -Depth 5
 

@@ -37,9 +37,9 @@ const DefaultMaxMempoolBytes int64 = 512 * 1024 * 1024
 // dominates for typical small transactions while still rewarding larger
 // payloads that carry their own fee premium.
 //
-// The value (3309) mirrors the ML-DSA-65 signature size in bytes, giving an
+// The value (3,309) mirrors the ML-DSA-65 signature size in bytes, giving an
 // intuitive reference: verifying one signature costs roughly as much as
-// processing 3 309 payload bytes.
+// processing 3,309 payload bytes.
 const MLDSAVerificationCost = float64(mldsa.SignatureSize)
 
 // ErrPQQueueFull is returned when the resource-weighted queue is at its byte
