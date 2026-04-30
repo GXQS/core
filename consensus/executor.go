@@ -110,8 +110,14 @@ func NewExecutor(cfg ExecutorConfig) *Executor {
 // If the total verification time exceeds cfg.AdaptiveThreshold, a
 // ConsensusBackoff is sent (non-blocking) to BackoffCh.
 //
-// ctx can be used to cancel in-flight verification early (e.g. on timeout).
+// ctx can be used to stop scheduling additional verification work and allow
+// VerifyBlock to return early (for example, on timeout). Already-started
+// signature checks are not interrupted and will run to completion because
+// wallet.VerifyTransaction is not context-aware.
 func (ex *Executor) VerifyBlock(ctx context.Context, blk *types.Block) ([]VerificationResult, error) {
+	if blk == nil {
+		return nil, errors.New("consensus/executor: nil block")
+	}
 	txs := blk.Transactions
 	if len(txs) == 0 {
 		return nil, nil

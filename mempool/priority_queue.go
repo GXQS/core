@@ -157,9 +157,10 @@ func NewPriorityQueue(cfg PQConfig) *PriorityQueue {
 
 // Add inserts tx into the queue. It returns an error when:
 //   - the transaction's ChainID does not match the queue's ChainID,
-//   - the transaction is a duplicate, or
+//   - the transaction is a duplicate,
+//   - the transaction's estimated size alone exceeds MaxBytes, or
 //   - the queue is at its byte limit and the transaction's Score is not high
-//     enough to evict the current minimum.
+//     enough to evict sufficient entries to make room.
 func (pq *PriorityQueue) Add(tx *types.Transaction) error {
 	pq.mu.Lock()
 	defer pq.mu.Unlock()
@@ -181,13 +182,20 @@ func (pq *PriorityQueue) Add(tx *types.Transaction) error {
 
 	e := newPQEntry(tx)
 
-	// Capacity check: evict the cheapest entry if we would exceed MaxBytes.
-	if pq.currentBytes.Load()+e.sizeBytes > pq.cfg.MaxBytes {
+	// Reject immediately if the transaction alone exceeds the cap.
+	if e.sizeBytes > pq.cfg.MaxBytes {
+		return ErrPQQueueFull
+	}
+
+	// Evict the cheapest entries in a loop until we have enough room, or until
+	// we run out of entries with a lower score than the new transaction.
+	for pq.currentBytes.Load()+e.sizeBytes > pq.cfg.MaxBytes {
 		if pq.minHeap.Len() == 0 {
 			return ErrPQQueueFull
 		}
 		cheapest := pq.minHeap[0]
 		if e.score <= cheapest.score {
+			// New transaction is not valuable enough to displace existing entries.
 			return ErrPQQueueFull
 		}
 		pq.removeLocked(cheapest)
