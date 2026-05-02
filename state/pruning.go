@@ -341,7 +341,6 @@ func (sm *SnapshotManager) NotifyBlock(blk *types.Block, ws *WorldState) {
 		// Enforce retention policy: discard oldest snapshot(s) beyond the cap.
 		if sm.maxSnapshots > 0 {
 			for len(sm.snapshots) > sm.maxSnapshots {
-				sm.snapshots[0] = nil // release reference for GC
 				sm.snapshots = sm.snapshots[1:]
 			}
 		}

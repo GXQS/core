@@ -152,7 +152,10 @@ func TestProtector_Submit_AddressBindingMismatch(t *testing.T) {
 	cctx, _, _ := buildCrossChainTx(t)
 
 	// Replace MLDSASignature public key with a different wallet's key.
-	w2, _ := wallet.Generate(cctx.SourceChainID, nil)
+	w2, err := wallet.Generate(cctx.SourceChainID, nil)
+	if err != nil {
+		t.Fatalf("wallet.Generate: %v", err)
+	}
 	cctx.MLDSASignature.PublicKey = w2.MLDSAPublicKey()
 	// BaseTx.From still points to the original wallet's address, so the
 	// address binding check must reject this.
