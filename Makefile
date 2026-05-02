@@ -15,7 +15,7 @@ GO       ?= go
 GOFLAGS  ?=
 TESTFLAGS ?= -timeout 600s -race -count=1
 
-.PHONY: all build test vet bench run clean
+.PHONY: all build build-beta test vet bench run stress-pqc clean
 
 all: build
 
@@ -24,6 +24,14 @@ build:
 	@mkdir -p $(BUILD_DIR)
 	$(GO) build $(GOFLAGS) -o $(BUILD_DIR)/$(BINARY) $(CMD_DIR)
 	$(GO) build $(GOFLAGS) ./...
+
+## build-beta: production beta build for Linux with PQC AVX2 optimisations
+## Produces a trimmed, reproducible binary suitable for deployment on
+## AVX2-capable Linux hosts.
+build-beta:
+	@mkdir -p $(BUILD_DIR)
+	GOOS=linux $(GO) build -trimpath -tags pqc_avx2 \
+		-o $(BUILD_DIR)/$(BINARY)-beta $(CMD_DIR)
 
 ## test: run the full test suite
 test:
@@ -52,3 +60,10 @@ run: build
 ## clean: remove build artifacts
 clean:
 	rm -rf $(BUILD_DIR)
+
+## stress-pqc: flood a local gxqsd node with ML-DSA and SLH-DSA transactions
+## to exercise the PQC-weighted priority queue under load.
+## Requires a running node (make run) and the stress tool in ./cmd/stress.
+stress-pqc:
+	@echo "Running PQC stress test against local node..."
+	$(GO) test -v -run TestStress -timeout 120s -tags pqc_avx2 ./tests/...
