@@ -12,6 +12,9 @@ import (
 )
 
 // buildCrossChainTx builds a valid CrossChainTx for testing.
+// BaseTx is a fully-signed GXQS transaction (BaseTx.Sig covers
+// BaseTx.SigningPayload()). The cross-chain payload is separately signed in
+// MLDSASignature (ML-DSA-65) and Ed25519Signature (Ed25519).
 func buildCrossChainTx(t *testing.T) (*CrossChainTx, ed25519.PrivateKey, *wallet.Wallet) {
 	t.Helper()
 
@@ -30,14 +33,15 @@ func buildCrossChainTx(t *testing.T) (*CrossChainTx, ed25519.PrivateKey, *wallet
 		t.Fatalf("wallet.Generate: %v", err)
 	}
 
-	// Build a base transaction that will carry the ML-DSA signature.
-	baseTx := &types.Transaction{
-		ChainID:  srcChain,
-		From:     w.Address(),
+	// Build and sign BaseTx normally (standard GXQS transaction signature).
+	baseTx, err := w.BuildAndSign(&wallet.TxInput{
 		To:       types.Address{},
 		Value:    1_000,
 		GasLimit: 21_000,
 		GasPrice: 100,
+	})
+	if err != nil {
+		t.Fatalf("BuildAndSign: %v", err)
 	}
 
 	cctx := &CrossChainTx{
@@ -52,12 +56,12 @@ func buildCrossChainTx(t *testing.T) (*CrossChainTx, ed25519.PrivateKey, *wallet
 	payload := cctx.CrossChainPayload()
 	cctx.Ed25519Signature = ed25519.Sign(ed25519Priv, payload)
 
-	// Sign the cross-chain payload with ML-DSA.
+	// Sign the cross-chain payload with ML-DSA (dedicated cross-chain field).
 	mldsaSig, err := w.SignBytes(payload)
 	if err != nil {
 		t.Fatalf("SignBytes: %v", err)
 	}
-	baseTx.Sig = types.PQCSignature{
+	cctx.MLDSASignature = types.PQCSignature{
 		Scheme:    types.SchemeMLDSA,
 		PublicKey: w.MLDSAPublicKey(),
 		Signature: mldsaSig,
@@ -106,10 +110,55 @@ func TestProtector_Submit_BadEd25519Sig(t *testing.T) {
 func TestProtector_Submit_BadMLDSASig(t *testing.T) {
 	p := NewProtector()
 	cctx, _, _ := buildCrossChainTx(t)
-	cctx.BaseTx.Sig.Signature[0] ^= 0xFF // corrupt ML-DSA signature
+	cctx.MLDSASignature.Signature[0] ^= 0xFF // corrupt ML-DSA cross-chain signature
 
 	if err := p.Submit(cctx); err == nil {
 		t.Fatal("expected error for invalid ML-DSA signature")
+	}
+}
+
+func TestProtector_Submit_ZeroSourceChainID(t *testing.T) {
+	p := NewProtector()
+	cctx, _, _ := buildCrossChainTx(t)
+	cctx.SourceChainID = 0 // invalid
+
+	if err := p.Submit(cctx); err == nil {
+		t.Fatal("expected error for zero SourceChainID")
+	}
+}
+
+func TestProtector_Submit_ChainIDMismatch(t *testing.T) {
+	p := NewProtector()
+	cctx, _, _ := buildCrossChainTx(t)
+	cctx.SourceChainID = 99 // does not match BaseTx.ChainID (1)
+
+	if err := p.Submit(cctx); err == nil {
+		t.Fatal("expected error for ChainID mismatch")
+	}
+}
+
+func TestProtector_Submit_NegativeTimelock(t *testing.T) {
+	p := NewProtector()
+	cctx, _, _ := buildCrossChainTx(t)
+	cctx.TimelockExpiry = -1 // must be non-negative
+
+	if err := p.Submit(cctx); err == nil {
+		t.Fatal("expected error for negative TimelockExpiry")
+	}
+}
+
+func TestProtector_Submit_AddressBindingMismatch(t *testing.T) {
+	p := NewProtector()
+	cctx, _, _ := buildCrossChainTx(t)
+
+	// Replace MLDSASignature public key with a different wallet's key.
+	w2, _ := wallet.Generate(cctx.SourceChainID, nil)
+	cctx.MLDSASignature.PublicKey = w2.MLDSAPublicKey()
+	// BaseTx.From still points to the original wallet's address, so the
+	// address binding check must reject this.
+
+	if err := p.Submit(cctx); err == nil {
+		t.Fatal("expected error for address binding mismatch")
 	}
 }
 
@@ -179,30 +228,49 @@ func TestProtector_FullLifecycle(t *testing.T) {
 
 func TestProtector_Timelock(t *testing.T) {
 	p := NewProtector()
-	cctx, _, _ := buildCrossChainTx(t)
 
-	// Set timelock 30 seconds in the future.
-	cctx.TimelockExpiry = time.Now().Add(30 * time.Second).UnixMilli()
+	const srcChain types.ChainID = 1
+	const dstChain types.ChainID = 2
 
-	// Re-sign with updated payload (timelock is part of the cross-chain payload).
+	w, err := wallet.Generate(srcChain, nil)
+	if err != nil {
+		t.Fatalf("wallet.Generate: %v", err)
+	}
+	baseTx, err := w.BuildAndSign(&wallet.TxInput{
+		To: types.Address{}, Value: 500, GasLimit: 21_000, GasPrice: 50,
+	})
+	if err != nil {
+		t.Fatalf("BuildAndSign: %v", err)
+	}
+
 	ed25519Pub, ed25519Priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatalf("ed25519.GenerateKey: %v", err)
 	}
-	cctx.Ed25519PublicKey = ed25519Pub
+
+	cctx := &CrossChainTx{
+		BaseTx:           baseTx,
+		SourceChainID:    srcChain,
+		DestChainID:      dstChain,
+		Ed25519PublicKey: ed25519Pub,
+		TimelockExpiry:   time.Now().Add(30 * time.Second).UnixMilli(),
+	}
+
 	payload := cctx.CrossChainPayload()
 	cctx.Ed25519Signature = ed25519.Sign(ed25519Priv, payload)
-
-	w, _ := wallet.Generate(cctx.SourceChainID, nil)
-	mldsaSig, _ := w.SignBytes(payload)
-	cctx.BaseTx.From = w.Address()
-	cctx.BaseTx.Sig = types.PQCSignature{
+	mldsaSig, err := w.SignBytes(payload)
+	if err != nil {
+		t.Fatalf("SignBytes: %v", err)
+	}
+	cctx.MLDSASignature = types.PQCSignature{
 		Scheme:    types.SchemeMLDSA,
 		PublicKey: w.MLDSAPublicKey(),
 		Signature: mldsaSig,
 	}
 
-	_ = p.Submit(cctx)
+	if err := p.Submit(cctx); err != nil {
+		t.Fatalf("Submit failed: %v", err)
+	}
 
 	// Prove finality.
 	var seed [mldsa.SeedSize]byte
@@ -231,3 +299,4 @@ func TestProtector_UnknownTx(t *testing.T) {
 		t.Fatalf("expected ErrUnknownCrossChainTx, got %v", err)
 	}
 }
+

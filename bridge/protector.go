@@ -73,11 +73,18 @@ const (
 
 // CrossChainTx is a cross-chain transfer protected by a dual-signature scheme.
 //
-// It embeds the standard GXQS Transaction for on-chain accounting and adds the
-// fields required for bridge operation.
+// BaseTx carries the standard GXQS transaction (value, fee, gas) and its
+// normal ML-DSA transaction signature in BaseTx.Sig (covering
+// BaseTx.SigningPayload()). BaseTx is a fully valid GXQS transaction and can
+// be submitted independently for on-chain accounting.
+//
+// The cross-chain payload ("gxqs-bridge" domain) is separately signed by
+// MLDSASignature (ML-DSA-65) and Ed25519Signature (Ed25519), providing
+// quantum-safe and classical relay-chain protection.
 type CrossChainTx struct {
 	// BaseTx is the underlying GXQS transaction carrying the transfer value,
-	// fee, and ML-DSA-65 (PQC) signature via BaseTx.Sig.
+	// fee, and standard ML-DSA-65 transaction signature (BaseTx.Sig covers
+	// BaseTx.SigningPayload(), not the cross-chain payload).
 	BaseTx *types.Transaction
 
 	// SourceChainID identifies the originating chain.
@@ -90,9 +97,16 @@ type CrossChainTx struct {
 	// Ed25519Signature is the Ed25519 signature over CrossChainPayload.
 	Ed25519Signature []byte
 
+	// MLDSASignature is the ML-DSA-65 (PQC) signature over CrossChainPayload,
+	// providing quantum-safe protection for the cross-chain transfer.
+	// This is distinct from BaseTx.Sig, which covers the standard transaction
+	// signing payload.
+	MLDSASignature types.PQCSignature
+
 	// TimelockExpiry is the Unix millisecond timestamp before which
 	// released funds will not be honoured. Zero disables the timelock
 	// (for testing only; production deployments should always set a value).
+	// Must be non-negative.
 	TimelockExpiry int64
 }
 
@@ -193,8 +207,10 @@ func NewProtector() *Protector {
 }
 
 // Submit validates and admits a CrossChainTx into escrow. It performs:
-//  1. Ed25519 signature verification over CrossChainPayload.
-//  2. ML-DSA-65 signature verification via the BaseTx's embedded PQCSignature.
+//  1. Key invariant checks: ChainID consistency, non-negative timelock, and
+//     address binding (BaseTx.From must match DeriveAddress(MLDSASignature.PublicKey)).
+//  2. Ed25519 signature verification over CrossChainPayload.
+//  3. ML-DSA-65 signature verification via MLDSASignature.
 //
 // On success the transaction is placed in StatusPending; funds remain locked
 // until a matching PQCFinalityProof is submitted.
@@ -203,15 +219,41 @@ func (p *Protector) Submit(tx *CrossChainTx) error {
 		return errors.New("bridge: nil CrossChainTx or BaseTx")
 	}
 
+	// Security invariant (1a): SourceChainID must be non-zero.
+	if tx.SourceChainID == 0 {
+		return errors.New("bridge: SourceChainID must be non-zero")
+	}
+
+	// Security invariant (1b): BaseTx.ChainID must match SourceChainID.
+	if tx.BaseTx.ChainID != tx.SourceChainID {
+		return fmt.Errorf("bridge: BaseTx.ChainID (%d) does not match SourceChainID (%d)",
+			tx.BaseTx.ChainID, tx.SourceChainID)
+	}
+
+	// Security invariant (1c): TimelockExpiry must not be negative.
+	if tx.TimelockExpiry < 0 {
+		return errors.New("bridge: TimelockExpiry must be non-negative")
+	}
+
+	// Security invariant (1d): BaseTx.From must be derived from the ML-DSA
+	// public key used for the cross-chain signature, preventing an attacker
+	// from setting BaseTx.From to an arbitrary address.
+	if tx.MLDSASignature.Scheme == types.SchemeMLDSA && len(tx.MLDSASignature.PublicKey) > 0 {
+		expected := types.DeriveAddress(tx.MLDSASignature.PublicKey)
+		if tx.BaseTx.From != expected {
+			return errors.New("bridge: BaseTx.From does not match address derived from MLDSASignature public key")
+		}
+	}
+
 	payload := tx.CrossChainPayload()
 
-	// 1. Verify Ed25519 classical signature.
+	// 2. Verify Ed25519 classical signature.
 	if err := verifyEd25519(tx.Ed25519PublicKey, payload, tx.Ed25519Signature); err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidEd25519Sig, err)
 	}
 
-	// 2. Verify ML-DSA-65 PQC signature embedded in BaseTx.
-	if err := verifyMLDSACrossChain(tx.BaseTx, payload); err != nil {
+	// 3. Verify ML-DSA-65 PQC signature from the dedicated cross-chain field.
+	if err := verifyMLDSACrossChain(tx.MLDSASignature, payload); err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidMLDSASig, err)
 	}
 
@@ -313,13 +355,12 @@ func verifyEd25519(pubKey, message, sig []byte) error {
 	return nil
 }
 
-// verifyMLDSACrossChain verifies the ML-DSA-65 signature embedded in tx.Sig
-// over the provided payload (not the transaction signing payload, since the
-// cross-chain payload is distinct). The BaseTx.Sig is repurposed here: the
-// public key and signature bytes are used directly while the payload is the
-// cross-chain payload rather than the standard transaction payload.
-func verifyMLDSACrossChain(tx *types.Transaction, payload []byte) error {
-	sig := tx.Sig
+// verifyMLDSACrossChain verifies the dedicated ML-DSA-65 cross-chain signature
+// over the provided payload. The cross-chain payload is distinct from the
+// standard transaction signing payload; the MLDSASignature field is used
+// exclusively for this purpose, leaving BaseTx.Sig as the normal transaction
+// signature.
+func verifyMLDSACrossChain(sig types.PQCSignature, payload []byte) error {
 	if sig.Scheme != types.SchemeMLDSA {
 		return fmt.Errorf("bridge: expected ML-DSA scheme, got %d", sig.Scheme)
 	}

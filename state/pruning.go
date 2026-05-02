@@ -43,8 +43,8 @@ const DefaultSnapshotInterval types.BlockHeight = 10_000
 type MMR struct {
 	mu sync.Mutex
 
-	// peaks holds the current mountain peaks ordered from smallest to
-	// largest (right to left in the canonical MMR layout).
+	// peaks holds the current mountain peaks ordered from largest to
+	// smallest (left to right in the canonical MMR layout).
 	peaks []hash.Digest32
 
 	// count is the total number of elements appended.
@@ -145,10 +145,10 @@ type MMRProof struct {
 // 0-based leaf index. The proof can be verified with VerifyMMRProof against
 // the MMR root.
 //
-// This implementation generates a structural proof path within the sub-tree
-// that contains the leaf; it does not require storing all historical leaves.
-// For a production deployment, leaves should be retained in persistent storage
-// and this method populated from that store.
+// allLeaves must contain the MerkleLeaf hashes of every element appended to
+// the MMR in insertion order (len(allLeaves) must equal the current MMR
+// count). For production deployments, leaves should be retained in persistent
+// storage and supplied from that store.
 func (m *MMR) GenerateProof(leafIndex uint64, leafHash hash.Digest32, allLeaves []hash.Digest32) (*MMRProof, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -284,34 +284,44 @@ type StateSnapshot struct {
 	WorldState *WorldState
 }
 
+// DefaultMaxSnapshots is the default maximum number of snapshots retained
+// in memory. When the limit is exceeded the oldest snapshot is discarded.
+// Set to 0 to retain all snapshots (not recommended for long-running nodes).
+const DefaultMaxSnapshots = 5
+
 // SnapshotManager manages periodic state snapshots and MMR commitments.
 //
 // It is designed for use by the block executor: after each block is applied,
 // call NotifyBlock. The manager will take a snapshot automatically every
-// SnapshotInterval blocks.
+// SnapshotInterval blocks. At most MaxSnapshots snapshots are kept in memory;
+// when the limit is exceeded the oldest is discarded to bound memory use.
 type SnapshotManager struct {
 	mu sync.Mutex
 
 	snapshotInterval types.BlockHeight
+	maxSnapshots     int
 	mmr              *MMR
 	snapshots        []*StateSnapshot
 }
 
 // NewSnapshotManager creates a SnapshotManager with the given interval.
 // Pass 0 to use the default (DefaultSnapshotInterval = 10 000).
+// The in-memory snapshot count is capped at DefaultMaxSnapshots.
 func NewSnapshotManager(snapshotInterval types.BlockHeight) *SnapshotManager {
 	if snapshotInterval == 0 {
 		snapshotInterval = DefaultSnapshotInterval
 	}
 	return &SnapshotManager{
 		snapshotInterval: snapshotInterval,
+		maxSnapshots:     DefaultMaxSnapshots,
 		mmr:              NewMMR(),
 	}
 }
 
 // NotifyBlock should be called after each block is successfully applied to
 // the world state. It appends the block ID to the MMR and, if this is a
-// snapshot height, takes a snapshot.
+// snapshot height, takes a snapshot. If maxSnapshots > 0 the oldest snapshot
+// is discarded when the retention limit is exceeded.
 func (sm *SnapshotManager) NotifyBlock(blk *types.Block, ws *WorldState) {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
@@ -328,6 +338,13 @@ func (sm *SnapshotManager) NotifyBlock(blk *types.Block, ws *WorldState) {
 			WorldState: deepCopyWorldState(ws),
 		}
 		sm.snapshots = append(sm.snapshots, snap)
+		// Enforce retention policy: discard oldest snapshot(s) beyond the cap.
+		if sm.maxSnapshots > 0 {
+			for len(sm.snapshots) > sm.maxSnapshots {
+				sm.snapshots[0] = nil // release reference for GC
+				sm.snapshots = sm.snapshots[1:]
+			}
+		}
 	}
 }
 
@@ -362,11 +379,16 @@ func (sm *SnapshotManager) MMRRoot() hash.Digest32 {
 	return sm.mmr.Root()
 }
 
-// MMR returns the underlying MMR for proof generation.
-func (sm *SnapshotManager) MMR() *MMR {
+// GenerateProof generates an MMR inclusion proof for a block committed to this
+// manager's accumulator. It delegates to the internal MMR without exposing the
+// mutable accumulator to callers.
+//
+// allLeaves must contain the MerkleLeaf hashes of every block appended via
+// NotifyBlock, in order (len must equal the internal MMR count).
+func (sm *SnapshotManager) GenerateProof(leafIndex uint64, leafHash hash.Digest32, allLeaves []hash.Digest32) (*MMRProof, error) {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
-	return sm.mmr
+	return sm.mmr.GenerateProof(leafIndex, leafHash, allLeaves)
 }
 
 // deepCopyWorldState creates an independent copy of ws suitable for long-term

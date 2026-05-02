@@ -98,29 +98,62 @@ func TestPriorityQueue_ScoreOrdering(t *testing.T) {
 }
 
 func TestPriorityQueue_ByteCapEviction(t *testing.T) {
-	// Set a very small byte cap so we can test eviction with just a few txs.
+	// Each signed tx is approximately estimateTxBytes(tx) bytes:
+	//   112 (fixed) + mldsa.PublicKeySize (1952) + mldsa.SignatureSize (3309) = 5373 bytes.
+	// Set MaxBytes to fit exactly 2 txs but require eviction for a 3rd.
+	const txSize = int64(112 + 1952 + 3309) // 5373 bytes
 	cfg := DefaultPQConfig(testChainID)
-	cfg.MaxBytes = 1024 // 1 KiB – will overflow after a couple of txs
+	cfg.MaxBytes = txSize * 2 // fits tx1+tx2, eviction required for tx3
 
 	pq := NewPriorityQueue(cfg)
 	w1 := newWallet(t)
 	w2 := newWallet(t)
 	w3 := newWallet(t)
 
-	tx1 := newSignedTx(t, w1, 100)   // low score – will be evicted
+	tx1 := newSignedTx(t, w1, 100)   // lowest score – candidate for eviction
 	tx2 := newSignedTx(t, w2, 500)   // medium score
-	tx3 := newSignedTx(t, w3, 5_000) // high score – should survive
+	tx3 := newSignedTx(t, w3, 5_000) // highest score – should survive
 
-	_ = pq.Add(tx1)
-	_ = pq.Add(tx2)
-	// tx3 has a higher score than tx1; tx1 should be evicted.
+	if err := pq.Add(tx1); err != nil {
+		t.Fatalf("Add(tx1) failed: %v", err)
+	}
+	if err := pq.Add(tx2); err != nil {
+		t.Fatalf("Add(tx2) failed: %v", err)
+	}
+
+	// tx3 has a higher score than tx1; tx1 should be evicted to make room.
 	if err := pq.Add(tx3); err != nil {
-		t.Logf("Add(tx3) returned (may be fine if cap not yet exceeded): %v", err)
+		t.Fatalf("Add(tx3) failed (should evict tx1): %v", err)
 	}
 
 	// The queue must not exceed the byte cap.
 	if pq.BytesUsed() > cfg.MaxBytes {
 		t.Errorf("BytesUsed %d exceeds MaxBytes %d", pq.BytesUsed(), cfg.MaxBytes)
+	}
+
+	// tx1 (lowest score) must have been evicted.
+	pending := pq.Pending(0)
+	for _, tx := range pending {
+		if tx.ID() == tx1.ID() {
+			t.Error("tx1 (lowest score) should have been evicted but is still present")
+		}
+	}
+
+	// tx2 and tx3 must still be in the queue.
+	found2, found3 := false, false
+	for _, tx := range pending {
+		if tx.ID() == tx2.ID() {
+			found2 = true
+		}
+		if tx.ID() == tx3.ID() {
+			found3 = true
+		}
+	}
+	if !found2 {
+		t.Error("tx2 should still be in the queue")
+	}
+	if !found3 {
+		t.Error("tx3 should still be in the queue")
 	}
 }
 
