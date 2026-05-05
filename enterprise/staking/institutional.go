@@ -1,0 +1,178 @@
+// Package staking implements institutional-grade staking with PQC custody and
+// on-chain slashing for GXQS enterprise deployments.
+//
+// Institutions register a named stake backed by one or more t-of-n
+// multi-signature wallets. Evidence-based slashing deducts a configurable
+// percentage of the stake and burns the slashed amount, disincentivising
+// equivocation and other misbehaviour.
+package staking
+
+import (
+	"errors"
+	"fmt"
+	"math/big"
+	"sync"
+
+	"github.com/gxqs/core/crypto/hash"
+	"github.com/gxqs/core/crypto/mldsa"
+	"github.com/gxqs/core/types"
+)
+
+// ErrInvalidEvidence is returned when slashing evidence fails signature verification.
+var ErrInvalidEvidence = errors.New("staking: slashing evidence is invalid")
+
+// ErrUnknownValidator is returned when the given address is not registered.
+var ErrUnknownValidator = errors.New("staking: unknown validator address")
+
+// ErrInsufficientStake is returned when the slash amount exceeds the stake.
+var ErrInsufficientStake = errors.New("staking: insufficient stake for slashing")
+
+// SlashRate is the fraction of stake deducted for equivocation (5 %).
+// Expressed as a rational: SlashNumerator / SlashDenominator.
+const (
+	SlashNumerator   = 5
+	SlashDenominator = 100
+)
+
+// InstitutionalStake records an institution's staked position.
+type InstitutionalStake struct {
+	// InstitutionName is a human-readable identifier.
+	InstitutionName string
+	// ValidatorAddress is the on-chain address that receives block rewards
+	// and can be slashed.
+	ValidatorAddress types.Address
+	// StakeAmount is the amount staked in the smallest token denomination.
+	StakeAmount *big.Int
+	// LockupBlocks is the number of blocks the stake is locked up before
+	// it can be withdrawn.
+	LockupBlocks uint64
+	// CommitBlock is the block height at which the stake was committed.
+	CommitBlock uint64
+	// MultiSigWallets are the t-of-n custody addresses.
+	MultiSigWallets []types.Address
+	// PQCMerkleRoot is the SHA3-256 commitment to the stake metadata, used as
+	// a tamper-evident proof of the staked position.
+	PQCMerkleRoot [32]byte
+}
+
+// computeMerkleRoot returns a hash commitment over stake fields.
+func (s *InstitutionalStake) computeMerkleRoot() [32]byte {
+	var data []byte
+	data = append(data, []byte(s.InstitutionName)...)
+	data = append(data, s.ValidatorAddress[:]...)
+	for _, w := range s.MultiSigWallets {
+		data = append(data, w[:]...)
+	}
+	return hash.SHA3256(data)
+}
+
+// SlashEvidence carries the proof of validator misbehaviour used to trigger
+// slashing.
+type SlashEvidence struct {
+	// ValidatorAddress is the misbehaving validator.
+	ValidatorAddress types.Address
+	// EvidencePayload is the raw bytes that attest to the misbehaviour (e.g.
+	// two conflicting signed block headers at the same height).
+	EvidencePayload []byte
+	// EvidenceSignature is an ML-DSA-65 signature over EvidencePayload produced
+	// by the evidence submitter (typically another validator or an auditor).
+	EvidenceSignature mldsa.Signature
+	// SubmitterPublicKey is the ML-DSA-65 public key of the evidence submitter.
+	SubmitterPublicKey mldsa.PublicKey
+}
+
+// StakingRegistry tracks all institutional stakes and applies slashing.
+//
+// All methods are safe for concurrent use.
+type StakingRegistry struct {
+	mu     sync.Mutex
+	stakes map[types.Address]*InstitutionalStake
+	// burned accumulates the total slashed-and-burned token amount.
+	burned *big.Int
+}
+
+// NewStakingRegistry creates an empty registry.
+func NewStakingRegistry() *StakingRegistry {
+	return &StakingRegistry{
+		stakes: make(map[types.Address]*InstitutionalStake),
+		burned: new(big.Int),
+	}
+}
+
+// Register adds a new institutional stake. The PQCMerkleRoot is computed and
+// stored at registration time.
+func (r *StakingRegistry) Register(stake *InstitutionalStake) error {
+	if stake == nil {
+		return errors.New("staking: nil stake")
+	}
+	if stake.StakeAmount == nil || stake.StakeAmount.Sign() <= 0 {
+		return errors.New("staking: stake amount must be positive")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, exists := r.stakes[stake.ValidatorAddress]; exists {
+		return fmt.Errorf("staking: validator %s already registered", stake.ValidatorAddress)
+	}
+	stake.PQCMerkleRoot = stake.computeMerkleRoot()
+	r.stakes[stake.ValidatorAddress] = stake
+	return nil
+}
+
+// GetStake returns the current stake for the given validator address.
+func (r *StakingRegistry) GetStake(addr types.Address) (*big.Int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s, ok := r.stakes[addr]
+	if !ok {
+		return nil, ErrUnknownValidator
+	}
+	return new(big.Int).Set(s.StakeAmount), nil
+}
+
+// Slash verifies the slashing evidence and deducts SlashRate of the
+// validator's stake, accumulating the slashed amount in the burned pool.
+func (r *StakingRegistry) Slash(evidence *SlashEvidence) (*big.Int, error) {
+	if err := verifyEvidence(evidence); err != nil {
+		return nil, err
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	stake, ok := r.stakes[evidence.ValidatorAddress]
+	if !ok {
+		return nil, ErrUnknownValidator
+	}
+
+	// slashAmount = stake * SlashNumerator / SlashDenominator
+	slashAmount := new(big.Int).Mul(stake.StakeAmount, big.NewInt(SlashNumerator))
+	slashAmount.Div(slashAmount, big.NewInt(SlashDenominator))
+
+	if slashAmount.Cmp(stake.StakeAmount) > 0 {
+		return nil, ErrInsufficientStake
+	}
+
+	stake.StakeAmount.Sub(stake.StakeAmount, slashAmount)
+	r.burned.Add(r.burned, slashAmount)
+	// Recompute the Merkle root after the stake change.
+	stake.PQCMerkleRoot = stake.computeMerkleRoot()
+	return new(big.Int).Set(slashAmount), nil
+}
+
+// TotalBurned returns the cumulative slashed-and-burned amount.
+func (r *StakingRegistry) TotalBurned() *big.Int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return new(big.Int).Set(r.burned)
+}
+
+// verifyEvidence checks the ML-DSA signature on the evidence payload.
+func verifyEvidence(e *SlashEvidence) error {
+	if e == nil {
+		return ErrInvalidEvidence
+	}
+	if err := mldsa.Verify(&e.SubmitterPublicKey, e.EvidencePayload, e.EvidenceSignature); err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidEvidence, err)
+	}
+	return nil
+}

@@ -99,3 +99,12 @@ func (sk *PrivateKey) Bytes() []byte {
 	copy(b, sk[:])
 	return b
 }
+
+// Zeroize overwrites the private key bytes with zeros, preventing key material
+// from remaining in memory after use.
+// The caller must not use the key after calling Zeroize.
+func (sk *PrivateKey) Zeroize() {
+	for i := range sk {
+		sk[i] = 0
+	}
+}
