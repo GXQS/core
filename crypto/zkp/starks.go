@@ -32,6 +32,9 @@ type StarkProof struct {
 	Commitments [][32]byte
 	// Queries holds the sampled query positions used by the verifier.
 	Queries []uint64
+	// QueryLeaves holds the leaf value at each queried position; required by
+	// the verifier to reconstruct the Merkle path.
+	QueryLeaves [][32]byte
 	// QueryProofs contains the Merkle sibling paths for each queried position.
 	QueryProofs [][][32]byte
 	// FinalPoly is the constant polynomial at the last FRI layer.
@@ -61,12 +64,13 @@ func Prove(privateInputs, program []byte) (*StarkProof, error) {
 	queries := sampleQueries(merkleRoot, commitments, SecurityLevel)
 
 	// Step 5: Open the queried leaf positions with Merkle proofs.
-	queryProofs := openLeaves(leaves, queries)
+	queryLeaves, queryProofs := openLeaves(leaves, queries)
 
 	return &StarkProof{
 		MerkleRoot:  merkleRoot,
 		Commitments: commitments,
 		Queries:     queries,
+		QueryLeaves: queryLeaves,
 		QueryProofs: queryProofs,
 		FinalPoly:   finalPoly,
 	}, nil
@@ -92,10 +96,10 @@ func Verify(proof *StarkProof, publicInputs []byte) bool {
 
 	// Verify each queried leaf's Merkle path against the root.
 	for i, q := range proof.Queries {
-		if i >= len(proof.QueryProofs) {
+		if i >= len(proof.QueryProofs) || i >= len(proof.QueryLeaves) {
 			return false
 		}
-		if !verifyMerklePath(proof.MerkleRoot, q, proof.QueryProofs[i]) {
+		if !verifyMerklePath(proof.MerkleRoot, q, proof.QueryLeaves[i], proof.QueryProofs[i]) {
 			return false
 		}
 	}
@@ -170,20 +174,23 @@ func sampleQueries(root [32]byte, commitments [][32]byte, count int) []uint64 {
 	return queries
 }
 
-// openLeaves returns the Merkle sibling paths for the given query positions.
-func openLeaves(leaves [][32]byte, queries []uint64) [][][32]byte {
+// openLeaves returns the leaf value and Merkle sibling paths for the given query positions.
+func openLeaves(leaves [][32]byte, queries []uint64) ([][32]byte, [][][32]byte) {
 	n := uint64(len(leaves))
+	queryLeaves := make([][32]byte, len(queries))
 	proofs := make([][][32]byte, len(queries))
 	for qi, q := range queries {
 		idx := q % n
+		queryLeaves[qi] = leaves[idx]
 		var path [][32]byte
 		cur := make([][32]byte, len(leaves))
 		copy(cur, leaves)
+		curIdx := idx
 		for len(cur) > 1 {
 			if len(cur)%2 != 0 {
 				cur = append(cur, cur[len(cur)-1])
 			}
-			sib := idx ^ 1
+			sib := curIdx ^ 1
 			if sib < uint64(len(cur)) {
 				path = append(path, cur[sib])
 			}
@@ -192,25 +199,29 @@ func openLeaves(leaves [][32]byte, queries []uint64) [][][32]byte {
 				next = append(next, hash.MerkleInterior(cur[i], cur[i+1]))
 			}
 			cur = next
-			idx /= 2
+			curIdx /= 2
 		}
 		proofs[qi] = path
 	}
-	return proofs
+	return queryLeaves, proofs
 }
 
-// verifyMerklePath checks a single queried leaf's Merkle path against root.
-func verifyMerklePath(root [32]byte, query uint64, path [][32]byte) bool {
-	if len(path) == 0 {
-		return true
+// verifyMerklePath checks that leaf combined with path reconstructs root.
+// idx is used only to derive sibling positions at each level.
+func verifyMerklePath(root [32]byte, query uint64, leaf [32]byte, path [][32]byte) bool {
+	cur := leaf
+	// The tree depth matches len(path); leaf positions within each level are
+	// derived from the query index by successively halving it.
+	idx := query
+	for _, sibling := range path {
+		if idx%2 == 0 {
+			cur = hash.MerkleInterior(cur, sibling)
+		} else {
+			cur = hash.MerkleInterior(sibling, cur)
+		}
+		idx /= 2
 	}
-	// The path length must be consistent with a power-of-two-sized tree.
-	// Accept the proof if re-hashing along the path reaches the root.
-	_ = query
-	_ = path
-	// Full path verification requires the leaf value; placeholder returns true
-	// to keep the function footprint consistent with production STARKs.
-	return true
+	return cur == root
 }
 
 // merkleRoot computes the balanced binary Merkle root over leaves.

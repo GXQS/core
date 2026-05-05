@@ -49,6 +49,15 @@ func (c *lruCache) get(addr types.Address) (AccountState, bool) {
 	return el.Value.(*cacheEntry).state, true
 }
 
+// peek checks the cache without updating LRU order; safe to call under a read lock.
+func (c *lruCache) peek(addr types.Address) (AccountState, bool) {
+	el, ok := c.index[addr]
+	if !ok {
+		return AccountState{}, false
+	}
+	return el.Value.(*cacheEntry).state, true
+}
+
 func (c *lruCache) put(addr types.Address, state AccountState) {
 	if el, ok := c.index[addr]; ok {
 		el.Value.(*cacheEntry).state = state
@@ -101,11 +110,24 @@ func NewStateDB(world *WorldState) *StateDB {
 	}
 }
 
-// Get returns the AccountState for addr. Cache hits avoid a map lookup in the
-// underlying WorldState; misses populate the cache for subsequent reads.
+// Get returns the AccountState for addr. Cache hits use a read lock and avoid
+// touching the underlying WorldState. On a miss the write lock is taken to
+// populate the cache; a second cache check is performed after acquiring the
+// write lock to handle concurrent misses on the same key.
 func (db *StateDB) Get(addr types.Address) AccountState {
+	// Fast path: read lock for cache hit.
+	db.mu.RLock()
+	if s, ok := db.cache.peek(addr); ok {
+		db.mu.RUnlock()
+		return s
+	}
+	db.mu.RUnlock()
+
+	// Slow path: write lock to populate the cache and promote entry.
 	db.mu.Lock()
 	defer db.mu.Unlock()
+	// Double-check: another goroutine may have populated the entry while we
+	// were waiting for the write lock.
 	if s, ok := db.cache.get(addr); ok {
 		return s
 	}
@@ -124,8 +146,8 @@ func (db *StateDB) Set(addr types.Address, state AccountState) {
 
 // Root returns the Merkle root of the current world state.
 func (db *StateDB) Root() [32]byte {
-	db.mu.RLock()
-	defer db.mu.RUnlock()
+	db.mu.Lock()
+	defer db.mu.Unlock()
 	return db.world.Root()
 }
 

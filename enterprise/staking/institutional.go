@@ -55,11 +55,16 @@ type InstitutionalStake struct {
 	PQCMerkleRoot [32]byte
 }
 
-// computeMerkleRoot returns a hash commitment over stake fields.
+// computeMerkleRoot returns a hash commitment over stake fields including the
+// current StakeAmount, so the root reflects any slashing modifications.
 func (s *InstitutionalStake) computeMerkleRoot() [32]byte {
 	var data []byte
 	data = append(data, []byte(s.InstitutionName)...)
 	data = append(data, s.ValidatorAddress[:]...)
+	// Include StakeAmount so the root reflects slashing.
+	if s.StakeAmount != nil {
+		data = append(data, s.StakeAmount.Bytes()...)
+	}
 	for _, w := range s.MultiSigWallets {
 		data = append(data, w[:]...)
 	}
