@@ -52,7 +52,7 @@ type LogEntry struct {
 // QCSignature, for use as the signing payload.
 func (e *LogEntry) Bytes() []byte {
 	opBytes := []byte(e.Operation)
-	buf := make([]byte, 8+8+len(opBytes)+types.AddressSize+len(e.Metadata)+4+4)
+	buf := make([]byte, 8+8+4+len(opBytes)+types.AddressSize+4+len(e.Metadata))
 	off := 0
 	binary.BigEndian.PutUint64(buf[off:], e.Sequence)
 	off += 8

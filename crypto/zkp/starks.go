@@ -207,7 +207,8 @@ func openLeaves(leaves [][32]byte, queries []uint64) ([][32]byte, [][][32]byte) 
 }
 
 // verifyMerklePath checks that leaf combined with path reconstructs root.
-// idx is used only to derive sibling positions at each level.
+// The query value determines whether the leaf is a left or right child at
+// each level: even position → left child, odd → right child.
 func verifyMerklePath(root [32]byte, query uint64, leaf [32]byte, path [][32]byte) bool {
 	cur := leaf
 	// The tree depth matches len(path); leaf positions within each level are

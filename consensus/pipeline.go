@@ -55,6 +55,7 @@ func (v *SignatureVerifier) BatchVerifyVotes(jobs []VoteVerifyJob) error {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			// verifyMLDSA is defined in bft.go (same consensus package).
 			if err := verifyMLDSA(j.Sig, j.Payload, j.RegisteredPubKeyBytes); err != nil {
 				errChan <- err
 			}

@@ -116,12 +116,15 @@ func NewStateDB(world *WorldState) *StateDB {
 // write lock to handle concurrent misses on the same key.
 func (db *StateDB) Get(addr types.Address) AccountState {
 	// Fast path: read lock for cache hit.
+	// Note: we cannot use defer here because the read lock must be released
+	// before acquiring the write lock on a cache miss; defer runs only at
+	// function exit and would cause a deadlock on the Lock() call below.
 	db.mu.RLock()
 	if s, ok := db.cache.peek(addr); ok {
 		db.mu.RUnlock()
 		return s
 	}
-	db.mu.RUnlock()
+	db.mu.RUnlock() // release before acquiring write lock
 
 	// Slow path: write lock to populate the cache and promote entry.
 	db.mu.Lock()
