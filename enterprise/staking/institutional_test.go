@@ -1,6 +1,7 @@
 package staking_test
 
 import (
+	"errors"
 	"math/big"
 	"testing"
 
@@ -130,27 +131,18 @@ func TestRegisterUnknownValidatorGetStake(t *testing.T) {
 }
 
 // TestSlashCircuitBreakerTriggered verifies that slashing is rejected when the
-// total slashed in one block would exceed MaxSlashPercentPerBlock.
+// cumulative slashed amount in one block would exceed MaxSlashPercentPerBlock.
+//
+// Scenario (stake = 1_000_000, SlashRate = 5%, MaxSlashPercentPerBlock = 10%):
+//
+//	Block start  stake = 1_000_000, maxAllowed = 100_000
+//	Slash 1:  slashAmount = 50_000  → total = 50_000  ≤ 100_000 → OK
+//	Slash 2:  slashAmount = 47_500  → total = 97_500  ≤ 100_000 → OK
+//	Slash 3:  slashAmount = 45_125  → total = 142_625 > 100_000 → BLOCKED
 func TestSlashCircuitBreakerTriggered(t *testing.T) {
 	reg := staking.NewStakingRegistry()
 	addr, submitterPriv, submitterPub := buildValidatorKey(t, 0x10)
 
-	// Register with a stake large enough that two consecutive 5% slashes
-	// in the same block sum to more than MaxSlashPercentPerBlock (10%).
-	// First slash: 5% = 50_000 (within 10% limit: 100_000).
-	// Second slash: another 5% of remaining = 47_500, but total = 97_500.
-	// 97_500 > 100_000? No. Let's recalculate:
-	// stakeAtBlockStart = 1_000_000 (first slash in block)
-	// maxAllowed = 1_000_000 * 10 / 100 = 100_000
-	// first slash: slashAmount = 50_000, totalAfter = 50_000 ≤ 100_000 → OK
-	// After first slash: stake = 950_000, alreadySlashed = 50_000
-	// second slash: slashAmount = 950_000 * 5 / 100 = 47_500
-	// stakeAtBlockStart estimate = 950_000 + 50_000 = 1_000_000
-	// maxAllowed = 1_000_000 * 10 / 100 = 100_000
-	// totalAfter = 50_000 + 47_500 = 97_500 ≤ 100_000 → OK
-	// third slash: slashAmount = 902_500 * 5 / 100 = 45_125
-	// stakeAtBlockStart estimate = 902_500 + 97_500 = 1_000_000
-	// maxAllowed = 100_000; totalAfter = 97_500 + 45_125 = 142_625 > 100_000 → BLOCKED
 	reg.Register(&staking.InstitutionalStake{
 		InstitutionName:  "CircuitTest",
 		ValidatorAddress: *addr,
@@ -170,12 +162,52 @@ func TestSlashCircuitBreakerTriggered(t *testing.T) {
 
 	// Third slash in the same block 42 exceeds the 10% per-block limit.
 	ev3 := buildEvidence(t, *addr, submitterPriv, submitterPub, []byte("evidence-3"))
-	if _, err := reg.Slash(ev3, 42); err == nil {
-		t.Fatal("expected circuit breaker error on third slash in same block")
+	_, err := reg.Slash(ev3, 42)
+	if !errors.Is(err, staking.ErrSlashCircuitBreaker) {
+		t.Fatalf("expected ErrSlashCircuitBreaker, got: %v", err)
 	}
 }
 
-// TestSlashCircuitBreakerResetsOnNewBlock verifies that the per-block slash
+// TestSlashStaleBlockNumRejected verifies that providing an older blockNum
+// does not reset the per-block slash counter and is rejected with ErrStaleBlockNum.
+func TestSlashStaleBlockNumRejected(t *testing.T) {
+	reg := staking.NewStakingRegistry()
+	addr, submitterPriv, submitterPub := buildValidatorKey(t, 0x12)
+
+	reg.Register(&staking.InstitutionalStake{
+		InstitutionName:  "StaleTest",
+		ValidatorAddress: *addr,
+		StakeAmount:      big.NewInt(1_000_000),
+	})
+
+	// Establish current block as 10.
+	ev1 := buildEvidence(t, *addr, submitterPriv, submitterPub, []byte("ev-block10"))
+	if _, err := reg.Slash(ev1, 10); err != nil {
+		t.Fatalf("initial slash at block 10: %v", err)
+	}
+
+	// Attempt to slash with an older block number (5 < 10); must be rejected.
+	ev2 := buildEvidence(t, *addr, submitterPriv, submitterPub, []byte("ev-stale"))
+	_, err := reg.Slash(ev2, 5)
+	if !errors.Is(err, staking.ErrStaleBlockNum) {
+		t.Fatalf("expected ErrStaleBlockNum for old blockNum, got: %v", err)
+	}
+}
+
+// TestNotifyBlockStaleRejected verifies that NotifyBlock rejects stale numbers.
+func TestNotifyBlockStaleRejected(t *testing.T) {
+	reg := staking.NewStakingRegistry()
+	if err := reg.NotifyBlock(5); err != nil {
+		t.Fatalf("NotifyBlock(5): %v", err)
+	}
+	if err := reg.NotifyBlock(3); !errors.Is(err, staking.ErrStaleBlockNum) {
+		t.Fatalf("expected ErrStaleBlockNum for stale NotifyBlock, got: %v", err)
+	}
+	// Same block number is idempotent (not stale).
+	if err := reg.NotifyBlock(5); err != nil {
+		t.Fatalf("NotifyBlock(5) idempotent: %v", err)
+	}
+}
 // counter resets when a new block number is provided.
 func TestSlashCircuitBreakerResetsOnNewBlock(t *testing.T) {
 	reg := staking.NewStakingRegistry()

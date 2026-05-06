@@ -187,6 +187,12 @@ func (a *AuditLog) VerifyIntegrity(verifyPubKey []byte) error {
 	// the entry bytes or the committed leaf have been modified after the fact.
 	recomputedLeaves := make([]hash.Digest32, len(a.entries))
 	for i, e := range a.entries {
+		// Validate that entries are in canonical, strictly-monotonic sequence
+		// order. An adversary who reorders or duplicates entries while keeping
+		// the leaf hashes consistent would otherwise pass the leaf-hash checks.
+		if e.Sequence != uint64(i) {
+			return fmt.Errorf("audit: integrity check failed: entry at position %d has sequence %d (expected %d)", i, e.Sequence, i)
+		}
 		entryHash := e.Hash()
 		recomputed := hash.MerkleLeaf(entryHash[:])
 		if recomputed != a.leaves[i] {
@@ -211,6 +217,8 @@ func (a *AuditLog) VerifyIntegrity(verifyPubKey []byte) error {
 	}
 	return nil
 }
+
+// merkleRoot computes a balanced binary Merkle root over leaves.
 func merkleRoot(leaves []hash.Digest32) hash.Digest32 {
 	if len(leaves) == 1 {
 		return leaves[0]

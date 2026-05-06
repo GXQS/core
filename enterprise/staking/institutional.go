@@ -31,6 +31,11 @@ var ErrInsufficientStake = errors.New("staking: insufficient stake for slashing"
 // for the current block, preventing total stake loss in a single block.
 var ErrSlashCircuitBreaker = errors.New("staking: slash rejected – MaxSlashPercentPerBlock circuit breaker triggered")
 
+// ErrStaleBlockNum is returned when a blockNum older than the registry's
+// current block is provided, preventing per-block circuit-breaker bypass via
+// replayed or out-of-order block numbers.
+var ErrStaleBlockNum = errors.New("staking: blockNum is older than the current block")
+
 // SlashRate is the fraction of stake deducted for equivocation (5 %).
 // Expressed as a rational: SlashNumerator / SlashDenominator.
 const (
@@ -164,8 +169,14 @@ func (r *StakingRegistry) Slash(evidence *SlashEvidence, blockNum uint64) (*big.
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	// Enforce monotonic block numbers: reject blockNum values older than the
+	// current block to prevent a malicious caller from resetting the per-block
+	// slash counter and bypassing the MaxSlashPercentPerBlock circuit breaker.
+	if blockNum < r.currentBlockNum {
+		return nil, fmt.Errorf("%w: got %d, current is %d", ErrStaleBlockNum, blockNum, r.currentBlockNum)
+	}
 	// Reset per-block slash tracking when a new block begins.
-	if blockNum != r.currentBlockNum {
+	if blockNum > r.currentBlockNum {
 		r.blockSlashed = make(map[types.Address]*big.Int)
 		r.currentBlockNum = blockNum
 	}
@@ -217,13 +228,20 @@ func (r *StakingRegistry) TotalBurned() *big.Int {
 // NotifyBlock advances the registry's current block number, resetting the
 // per-block slash tracking used by the MaxSlashPercentPerBlock circuit breaker.
 // Call this once at the start of each new block before applying slashes.
-func (r *StakingRegistry) NotifyBlock(blockNum uint64) {
+//
+// Returns ErrStaleBlockNum if blockNum is older than the current block, to
+// prevent accidental resets that would bypass the circuit breaker.
+func (r *StakingRegistry) NotifyBlock(blockNum uint64) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if blockNum != r.currentBlockNum {
+	if blockNum < r.currentBlockNum {
+		return fmt.Errorf("%w: got %d, current is %d", ErrStaleBlockNum, blockNum, r.currentBlockNum)
+	}
+	if blockNum > r.currentBlockNum {
 		r.blockSlashed = make(map[types.Address]*big.Int)
 		r.currentBlockNum = blockNum
 	}
+	return nil
 }
 
 // verifyEvidence checks the ML-DSA signature on the evidence payload.

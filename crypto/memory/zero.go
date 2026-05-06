@@ -15,13 +15,22 @@ import (
 // acts as a sequentially-consistent memory barrier: because the compiler cannot
 // reason across an atomic store, it is forced to materialise the zeroing writes
 // before the store.
+//
+// We derive a local pointer from the slice data and store nil into that local
+// variable, rather than casting the slice header itself, to avoid relying on
+// the internal slice-header memory layout.
 func ZeroizeBytes(b []byte) {
 	for i := range b {
 		b[i] = 0
 	}
-	// Memory barrier: prevents the compiler from reordering or eliminating
-	// the zeroing loop above.
-	atomic.StorePointer((*unsafe.Pointer)(unsafe.Pointer(&b)), nil)
+	// Memory barrier: create a local pointer derived from b so the compiler
+	// cannot eliminate the zeroing loop. The atomic store is on a local
+	// variable, not on the slice header, making this layout-independent.
+	var p unsafe.Pointer
+	if len(b) > 0 {
+		p = unsafe.Pointer(&b[0])
+	}
+	atomic.StorePointer(&p, nil)
 }
 
 // ZeroizeArray32 overwrites a 32-byte array with zeros and applies the same

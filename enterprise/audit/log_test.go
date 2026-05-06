@@ -53,7 +53,10 @@ func TestAuditLogEntryOutOfRange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateKey: %v", err)
 	}
-	al, _ := audit.NewAuditLog(kp)
+	al, err := audit.NewAuditLog(kp)
+	if err != nil {
+		t.Fatalf("NewAuditLog: %v", err)
+	}
 	if _, err := al.Entry(0); err == nil {
 		t.Fatal("expected error for index 0 on empty log")
 	}
@@ -64,7 +67,10 @@ func TestAuditLogVerifyIntegrityEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateKey: %v", err)
 	}
-	al, _ := audit.NewAuditLog(kp)
+	al, err := audit.NewAuditLog(kp)
+	if err != nil {
+		t.Fatalf("NewAuditLog: %v", err)
+	}
 	if err := al.VerifyIntegrity(kp.Public); err != nil {
 		t.Fatalf("VerifyIntegrity on empty log: %v", err)
 	}
@@ -75,7 +81,10 @@ func TestAuditLogVerifyIntegrityValid(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateKey: %v", err)
 	}
-	al, _ := audit.NewAuditLog(kp)
+	al, err := audit.NewAuditLog(kp)
+	if err != nil {
+		t.Fatalf("NewAuditLog: %v", err)
+	}
 
 	var entity types.Address
 	entity[0] = 0x07
@@ -87,6 +96,67 @@ func TestAuditLogVerifyIntegrityValid(t *testing.T) {
 
 	if err := al.VerifyIntegrity(kp.Public); err != nil {
 		t.Fatalf("VerifyIntegrity: %v", err)
+	}
+}
+
+// TestAuditLogVerifyIntegrityTamperedMetadata verifies that mutating an
+// entry's Metadata after appending is detected by VerifyIntegrity.
+func TestAuditLogVerifyIntegrityTamperedMetadata(t *testing.T) {
+	kp, err := slhdsa.GenerateKey(nil)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	al, err := audit.NewAuditLog(kp)
+	if err != nil {
+		t.Fatalf("NewAuditLog: %v", err)
+	}
+
+	var entity types.Address
+	entity[0] = 0x55
+
+	entry, err := al.Append(audit.OpTransfer, entity, []byte("original-metadata"))
+	if err != nil {
+		t.Fatalf("Append: %v", err)
+	}
+
+	// Tamper: overwrite the entry's Metadata in-place after signing.
+	entry.Metadata = []byte("tampered-metadata")
+
+	// VerifyIntegrity must detect the mutation.
+	if err := al.VerifyIntegrity(kp.Public); err == nil {
+		t.Fatal("expected VerifyIntegrity to detect tampered metadata")
+	}
+}
+
+// TestAuditLogVerifyIntegrityTamperedSignature verifies that corrupting an
+// entry's QCSignature is detected by VerifyIntegrity.
+func TestAuditLogVerifyIntegrityTamperedSignature(t *testing.T) {
+	kp, err := slhdsa.GenerateKey(nil)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	al, err := audit.NewAuditLog(kp)
+	if err != nil {
+		t.Fatalf("NewAuditLog: %v", err)
+	}
+
+	var entity types.Address
+	entity[0] = 0x66
+
+	entry, err := al.Append(audit.OpGovernance, entity, []byte("gov-meta"))
+	if err != nil {
+		t.Fatalf("Append: %v", err)
+	}
+
+	// Tamper: flip the first byte of the SLH-DSA signature.
+	if len(entry.QCSignature) == 0 {
+		t.Fatal("expected non-empty signature")
+	}
+	entry.QCSignature[0] ^= 0xFF
+
+	// VerifyIntegrity must detect the corrupted signature.
+	if err := al.VerifyIntegrity(kp.Public); err == nil {
+		t.Fatal("expected VerifyIntegrity to detect corrupted signature")
 	}
 }
 
