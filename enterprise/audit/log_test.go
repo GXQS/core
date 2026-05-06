@@ -58,3 +58,35 @@ func TestAuditLogEntryOutOfRange(t *testing.T) {
 		t.Fatal("expected error for index 0 on empty log")
 	}
 }
+
+func TestAuditLogVerifyIntegrityEmpty(t *testing.T) {
+	kp, err := slhdsa.GenerateKey(nil)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	al, _ := audit.NewAuditLog(kp)
+	if err := al.VerifyIntegrity(kp.Public); err != nil {
+		t.Fatalf("VerifyIntegrity on empty log: %v", err)
+	}
+}
+
+func TestAuditLogVerifyIntegrityValid(t *testing.T) {
+	kp, err := slhdsa.GenerateKey(nil)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	al, _ := audit.NewAuditLog(kp)
+
+	var entity types.Address
+	entity[0] = 0x07
+	for i := 0; i < 4; i++ {
+		if _, err := al.Append(audit.OpStake, entity, []byte("stake-meta")); err != nil {
+			t.Fatalf("Append[%d]: %v", i, err)
+		}
+	}
+
+	if err := al.VerifyIntegrity(kp.Public); err != nil {
+		t.Fatalf("VerifyIntegrity: %v", err)
+	}
+}
+

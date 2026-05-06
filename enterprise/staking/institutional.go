@@ -27,11 +27,21 @@ var ErrUnknownValidator = errors.New("staking: unknown validator address")
 // ErrInsufficientStake is returned when the slash amount exceeds the stake.
 var ErrInsufficientStake = errors.New("staking: insufficient stake for slashing")
 
+// ErrSlashCircuitBreaker is returned when a slash would exceed MaxSlashPercentPerBlock
+// for the current block, preventing total stake loss in a single block.
+var ErrSlashCircuitBreaker = errors.New("staking: slash rejected – MaxSlashPercentPerBlock circuit breaker triggered")
+
 // SlashRate is the fraction of stake deducted for equivocation (5 %).
 // Expressed as a rational: SlashNumerator / SlashDenominator.
 const (
 	SlashNumerator   = 5
 	SlashDenominator = 100
+
+	// MaxSlashPercentPerBlock is the maximum total percentage of a validator's
+	// stake that can be slashed within a single block. This circuit breaker
+	// prevents a burst of evidence submissions from draining an entire stake
+	// position in one block.
+	MaxSlashPercentPerBlock = 10
 )
 
 // InstitutionalStake records an institution's staked position.
@@ -94,13 +104,18 @@ type StakingRegistry struct {
 	stakes map[types.Address]*InstitutionalStake
 	// burned accumulates the total slashed-and-burned token amount.
 	burned *big.Int
+	// blockSlashed tracks the total amount slashed per validator in the
+	// current block, used to enforce the MaxSlashPercentPerBlock circuit breaker.
+	blockSlashed    map[types.Address]*big.Int
+	currentBlockNum uint64
 }
 
 // NewStakingRegistry creates an empty registry.
 func NewStakingRegistry() *StakingRegistry {
 	return &StakingRegistry{
-		stakes: make(map[types.Address]*InstitutionalStake),
-		burned: new(big.Int),
+		stakes:       make(map[types.Address]*InstitutionalStake),
+		burned:       new(big.Int),
+		blockSlashed: make(map[types.Address]*big.Int),
 	}
 }
 
@@ -136,13 +151,24 @@ func (r *StakingRegistry) GetStake(addr types.Address) (*big.Int, error) {
 
 // Slash verifies the slashing evidence and deducts SlashRate of the
 // validator's stake, accumulating the slashed amount in the burned pool.
-func (r *StakingRegistry) Slash(evidence *SlashEvidence) (*big.Int, error) {
+//
+// blockNum is the current block height. If the total amount already slashed
+// from this validator in blockNum exceeds MaxSlashPercentPerBlock of their
+// original stake at block start, ErrSlashCircuitBreaker is returned to prevent
+// total stake drain in a single block.
+func (r *StakingRegistry) Slash(evidence *SlashEvidence, blockNum uint64) (*big.Int, error) {
 	if err := verifyEvidence(evidence); err != nil {
 		return nil, err
 	}
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
+
+	// Reset per-block slash tracking when a new block begins.
+	if blockNum != r.currentBlockNum {
+		r.blockSlashed = make(map[types.Address]*big.Int)
+		r.currentBlockNum = blockNum
+	}
 
 	stake, ok := r.stakes[evidence.ValidatorAddress]
 	if !ok {
@@ -157,8 +183,25 @@ func (r *StakingRegistry) Slash(evidence *SlashEvidence) (*big.Int, error) {
 		return nil, ErrInsufficientStake
 	}
 
+	// Circuit breaker: reject the slash if the total slashed from this
+	// validator in the current block would exceed MaxSlashPercentPerBlock.
+	alreadySlashed := r.blockSlashed[evidence.ValidatorAddress]
+	if alreadySlashed == nil {
+		alreadySlashed = new(big.Int)
+	}
+	totalSlashAfter := new(big.Int).Add(alreadySlashed, slashAmount)
+	// maxAllowed = (stake + alreadySlashed) * MaxSlashPercentPerBlock / 100
+	// (stake + alreadySlashed) approximates the stake at block start.
+	stakeAtBlockStart := new(big.Int).Add(stake.StakeAmount, alreadySlashed)
+	maxAllowed := new(big.Int).Mul(stakeAtBlockStart, big.NewInt(MaxSlashPercentPerBlock))
+	maxAllowed.Div(maxAllowed, big.NewInt(100))
+	if totalSlashAfter.Cmp(maxAllowed) > 0 {
+		return nil, ErrSlashCircuitBreaker
+	}
+
 	stake.StakeAmount.Sub(stake.StakeAmount, slashAmount)
 	r.burned.Add(r.burned, slashAmount)
+	r.blockSlashed[evidence.ValidatorAddress] = totalSlashAfter
 	// Recompute the Merkle root after the stake change.
 	stake.PQCMerkleRoot = stake.computeMerkleRoot()
 	return new(big.Int).Set(slashAmount), nil
@@ -169,6 +212,18 @@ func (r *StakingRegistry) TotalBurned() *big.Int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return new(big.Int).Set(r.burned)
+}
+
+// NotifyBlock advances the registry's current block number, resetting the
+// per-block slash tracking used by the MaxSlashPercentPerBlock circuit breaker.
+// Call this once at the start of each new block before applying slashes.
+func (r *StakingRegistry) NotifyBlock(blockNum uint64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if blockNum != r.currentBlockNum {
+		r.blockSlashed = make(map[types.Address]*big.Int)
+		r.currentBlockNum = blockNum
+	}
 }
 
 // verifyEvidence checks the ML-DSA signature on the evidence payload.

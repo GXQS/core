@@ -36,11 +36,12 @@ type RandomnessCommitment struct {
 }
 
 // deriveVRFSecret derives a 64-byte pseudorandom secret from a private key
-// and seed using SHAKE-256. The derivation is deterministic and binding:
-// only the holder of privKey can produce the same secret.
+// and seed using SHAKE-256. Domain separation via the "VRF_SECRET_V1" prefix
+// ensures the derivation is bound to this specific protocol context and cannot
+// be confused with other SHAKE-256 usages of the same key material.
 func deriveVRFSecret(privKey *mldsa.PrivateKey, seed [32]byte) []byte {
-	// Mix private key material with the seed under SHAKE-256.
-	return hash.SHAKE256(64, privKey[:], seed[:])
+	// Domain-separated derivation: prefix binds this output to the VRF protocol.
+	return hash.SHAKE256(64, []byte("VRF_SECRET_V1"), privKey[:], seed[:])
 }
 
 // CommitRandomness creates a randomness commitment for the given seed at

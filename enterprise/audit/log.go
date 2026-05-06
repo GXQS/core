@@ -168,7 +168,49 @@ func (a *AuditLog) Verify(from, to uint64, verifyPubKey []byte) error {
 	return nil
 }
 
-// merkleRoot computes a balanced binary Merkle root over leaves.
+// VerifyIntegrity recomputes the Merkle leaf for every stored entry and
+// checks that it matches the committed leaf in the internal tree. It also
+// re-verifies the SLH-DSA signature on each entry so that both the tree
+// structure and individual entry authenticity are confirmed.
+//
+// Returns an error if any tampering is detected.
+func (a *AuditLog) VerifyIntegrity(verifyPubKey []byte) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	if len(a.entries) != len(a.leaves) {
+		return errors.New("audit: integrity check failed: entry and leaf count mismatch")
+	}
+
+	// Recompute each leaf from the stored entry bytes and compare against the
+	// committed leaf in the Merkle tree. Any discrepancy indicates that either
+	// the entry bytes or the committed leaf have been modified after the fact.
+	recomputedLeaves := make([]hash.Digest32, len(a.entries))
+	for i, e := range a.entries {
+		entryHash := e.Hash()
+		recomputed := hash.MerkleLeaf(entryHash[:])
+		if recomputed != a.leaves[i] {
+			return fmt.Errorf("audit: integrity check failed: entry %d leaf mismatch", e.Sequence)
+		}
+		recomputedLeaves[i] = recomputed
+		// Re-verify the SLH-DSA signature for every entry.
+		if err := slhdsa.Verify(verifyPubKey, e.Bytes(), e.QCSignature); err != nil {
+			return fmt.Errorf("audit: integrity check failed: entry %d signature invalid: %w", e.Sequence, err)
+		}
+	}
+
+	// Final structural check: the root derived from the recomputed leaves must
+	// equal the root derived from the stored leaves. If an adversary modified
+	// the stored leaves slice without touching the entries, this detects it.
+	if len(recomputedLeaves) > 0 {
+		computedRoot := merkleRoot(recomputedLeaves)
+		storedRoot := merkleRoot(a.leaves)
+		if computedRoot != storedRoot {
+			return errors.New("audit: integrity check failed: Merkle root mismatch – log may have been tampered with")
+		}
+	}
+	return nil
+}
 func merkleRoot(leaves []hash.Digest32) hash.Digest32 {
 	if len(leaves) == 1 {
 		return leaves[0]
