@@ -8,6 +8,7 @@
 package consensus
 
 import (
+	"errors"
 	"sync"
 
 	"github.com/gxqs/core/types"
@@ -38,7 +39,11 @@ type VoteVerifyJob struct {
 }
 
 // BatchVerifyVotes verifies a slice of (payload, PQCSignature, pubkey) triples
-// in parallel and returns the first verification failure encountered.
+// in parallel and returns an aggregated error containing all verification
+// failures encountered, or nil if every signature is valid.
+//
+// Returning all failures (rather than only the first) preserves forensic
+// evidence of every invalid vote for audit and incident-response purposes.
 //
 // This is the primary entry point for batch-verifying pre-vote or pre-commit
 // message signatures received over the P2P network.
@@ -65,8 +70,12 @@ func (v *SignatureVerifier) BatchVerifyVotes(jobs []VoteVerifyJob) error {
 	wg.Wait()
 	close(errChan)
 
+	// Collect all errors so that every invalid signature is surfaced for
+	// forensic analysis rather than silently discarding subsequent failures.
+	var errs []error
 	for err := range errChan {
-		return err
+		errs = append(errs, err)
 	}
-	return nil
+	return errors.Join(errs...)
 }
+
