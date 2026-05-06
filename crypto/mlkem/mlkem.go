@@ -9,6 +9,7 @@ package mlkem
 
 import (
 	"errors"
+	"fmt"
 
 	"github.com/cloudflare/circl/kem/mlkem/mlkem768"
 )
@@ -63,7 +64,25 @@ func GenerateKey(seed [SeedSize]byte) (*KeyPair, error) {
 	return kp, nil
 }
 
-// Encapsulate generates a shared secret and ciphertext using the encapsulation key.
+// ValidateCiphertext performs a defensive sanity check on raw ciphertext bytes
+// before decapsulation. It verifies the length and rejects obviously degenerate
+// patterns (e.g. all-0xFF values in the first 32 bytes) that fall outside
+// legitimate ML-KEM-768 ciphertext encodings.
+func ValidateCiphertext(ct []byte) error {
+	if len(ct) != CiphertextSize {
+		return fmt.Errorf("mlkem: invalid ciphertext length: got %d, want %d", len(ct), CiphertextSize)
+	}
+	// Reject all-ones patterns in the first 32 bytes – a degenerate encoding
+	// not produced by any honest encapsulation.
+	for i := 0; i < 32; i++ {
+		if ct[i] != 0xFF {
+			return nil
+		}
+	}
+	return errors.New("mlkem: ciphertext contains invalid all-ones pattern in header bytes")
+}
+
+
 // Returns the ciphertext and shared secret.
 func Encapsulate(ek *EncapsulationKey) (Ciphertext, SharedKey, error) {
 	var circlPub mlkem768.PublicKey
@@ -83,7 +102,22 @@ func Encapsulate(ek *EncapsulationKey) (Ciphertext, SharedKey, error) {
 }
 
 // Decapsulate recovers the shared secret from a ciphertext using the decapsulation key.
+// It validates the ciphertext and rejects an all-zero (zeroized) key before invoking
+// the underlying KEM primitive.
 func Decapsulate(dk *DecapsulationKey, ct Ciphertext) (SharedKey, error) {
+	if err := ValidateCiphertext(ct[:]); err != nil {
+		// ValidateCiphertext already includes the "mlkem:" prefix; return directly
+		// to avoid duplicating it (e.g. "mlkem: mlkem: ...").
+		return SharedKey{}, err
+	}
+
+	// Reject an all-zero decapsulation key. A zeroized key is not a valid KEM
+	// private key and must never be used for decapsulation.
+	var zero DecapsulationKey
+	if *dk == zero {
+		return SharedKey{}, errors.New("mlkem: zeroized decapsulation key")
+	}
+
 	var circlPriv mlkem768.PrivateKey
 	if err := circlPriv.Unpack(dk[:]); err != nil {
 		return SharedKey{}, errors.New("mlkem: invalid decapsulation key")
@@ -102,4 +136,20 @@ func (ek *EncapsulationKey) Bytes() []byte {
 	b := make([]byte, PublicKeySize)
 	copy(b, ek[:])
 	return b
+}
+
+// Bytes returns the raw bytes of the decapsulation key.
+func (dk *DecapsulationKey) Bytes() []byte {
+	b := make([]byte, PrivateKeySize)
+	copy(b, dk[:])
+	return b
+}
+
+// Zeroize overwrites the decapsulation key bytes with zeros, preventing
+// private key material from remaining in memory after use.
+// The caller must not use the key after calling Zeroize.
+func (dk *DecapsulationKey) Zeroize() {
+	for i := range dk {
+		dk[i] = 0
+	}
 }

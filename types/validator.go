@@ -113,12 +113,16 @@ func (v *Validator) String() string {
 		v.Address, v.VotingPower, v.Status, v.Moniker)
 }
 
-// ProposerPayload returns the bytes that a proposer signs when announcing
-// a new block.
+// ProposerPayload returns the domain-separated bytes that a proposer signs
+// when announcing a new block.
+//
+// The 0x00 type byte distinguishes proposal payloads from pre-vote (0x01)
+// and pre-commit (0x02) payloads, preventing cross-phase signature replay.
 func ProposerPayload(blockID BlockID, height BlockHeight, round uint32) []byte {
-	buf := make([]byte, 32+8+4)
-	copy(buf, blockID[:])
-	binary.BigEndian.PutUint64(buf[32:], uint64(height))
-	binary.BigEndian.PutUint32(buf[40:], round)
+	buf := make([]byte, 1+32+8+4)
+	buf[0] = 0x00 // proposal type
+	copy(buf[1:], blockID[:])
+	binary.BigEndian.PutUint64(buf[33:], uint64(height))
+	binary.BigEndian.PutUint32(buf[41:], round)
 	return buf
 }
