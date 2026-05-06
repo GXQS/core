@@ -3,6 +3,7 @@ package audit_test
 import (
 	"testing"
 
+	"github.com/gxqs/core/crypto/hash"
 	"github.com/gxqs/core/crypto/slhdsa"
 	"github.com/gxqs/core/enterprise/audit"
 	"github.com/gxqs/core/types"
@@ -33,7 +34,7 @@ func TestAuditLogAppendAndVerify(t *testing.T) {
 	}
 
 	root := al.Root()
-	if root == ([32]byte{}) {
+	if root == (hash.Digest32{}) {
 		t.Fatal("Root should not be zero")
 	}
 

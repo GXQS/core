@@ -5,6 +5,7 @@ import (
 	"math/big"
 	"testing"
 
+	"github.com/gxqs/core/crypto/hash"
 	"github.com/gxqs/core/crypto/mldsa"
 	"github.com/gxqs/core/enterprise/staking"
 	"github.com/gxqs/core/types"
@@ -24,7 +25,10 @@ func buildValidatorKey(t *testing.T, seed byte) (*types.Address, *mldsa.PrivateK
 
 func buildEvidence(t *testing.T, addr types.Address, submitterPriv *mldsa.PrivateKey, submitterPub *mldsa.PublicKey, payload []byte) *staking.SlashEvidence {
 	t.Helper()
-	sig, err := mldsa.Sign(submitterPriv, payload)
+	// Sign over SHA3-256(ValidatorAddress || payload) to bind the address,
+	// matching the canonical payload used by verifyEvidence in the registry.
+	signedMsg := hash.SHA3256(addr[:], payload)
+	sig, err := mldsa.Sign(submitterPriv, signedMsg[:])
 	if err != nil {
 		t.Fatalf("Sign: %v", err)
 	}

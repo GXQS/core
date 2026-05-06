@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"sync"
 
 	"github.com/gxqs/core/types"
 )
@@ -26,7 +27,10 @@ var ErrJurisdictionDenied = errors.New("compliance: transaction not permitted in
 var ErrTravelRuleViolation = errors.New("compliance: travel rule verification required for this transfer")
 
 // ComplianceConfig holds the regulatory parameters for a GXQS deployment.
+//
+// All methods are safe for concurrent use.
 type ComplianceConfig struct {
+	mu sync.RWMutex
 	// AllowedJurisdictions is the list of permitted ISO 3166-1 alpha-2 codes.
 	// An empty list disables jurisdiction checking.
 	AllowedJurisdictions []string
@@ -72,11 +76,15 @@ func NewComplianceConfig(
 
 // AddSanction adds addr to the sanctions list.
 func (c *ComplianceConfig) AddSanction(addr types.Address) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.SanctionList[addr] = struct{}{}
 }
 
 // RemoveSanction removes addr from the sanctions list.
 func (c *ComplianceConfig) RemoveSanction(addr types.Address) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	delete(c.SanctionList, addr)
 }
 
@@ -84,11 +92,18 @@ func (c *ComplianceConfig) RemoveSanction(addr types.Address) {
 // proof is required when TravelRuleEnabled is true and the transaction amount
 // exceeds TravelRuleThreshold.
 func (c *ComplianceConfig) Validate(tx *types.Transaction, proof *TransactionProof) error {
+	if tx == nil {
+		return errors.New("compliance: nil transaction")
+	}
+
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
 	// Sanctions check.
-	if c.isSanctioned(tx.From) {
+	if c.isSanctionedLocked(tx.From) {
 		return fmt.Errorf("%w: sender %s", ErrSanctionedAddress, tx.From)
 	}
-	if c.isSanctioned(tx.To) {
+	if c.isSanctionedLocked(tx.To) {
 		return fmt.Errorf("%w: recipient %s", ErrSanctionedAddress, tx.To)
 	}
 
@@ -114,8 +129,9 @@ func (c *ComplianceConfig) Validate(tx *types.Transaction, proof *TransactionPro
 	return nil
 }
 
-// isSanctioned returns true if addr appears on the sanctions list.
-func (c *ComplianceConfig) isSanctioned(addr types.Address) bool {
+// isSanctionedLocked returns true if addr appears on the sanctions list.
+// Must be called with c.mu held (read or write).
+func (c *ComplianceConfig) isSanctionedLocked(addr types.Address) bool {
 	_, ok := c.SanctionList[addr]
 	return ok
 }

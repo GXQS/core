@@ -102,10 +102,20 @@ func Encapsulate(ek *EncapsulationKey) (Ciphertext, SharedKey, error) {
 }
 
 // Decapsulate recovers the shared secret from a ciphertext using the decapsulation key.
-// It validates the ciphertext before invoking the underlying KEM primitive.
+// It validates the ciphertext and rejects an all-zero (zeroized) key before invoking
+// the underlying KEM primitive.
 func Decapsulate(dk *DecapsulationKey, ct Ciphertext) (SharedKey, error) {
 	if err := ValidateCiphertext(ct[:]); err != nil {
-		return SharedKey{}, fmt.Errorf("mlkem: %w", err)
+		// ValidateCiphertext already includes the "mlkem:" prefix; return directly
+		// to avoid duplicating it (e.g. "mlkem: mlkem: ...").
+		return SharedKey{}, err
+	}
+
+	// Reject an all-zero decapsulation key. A zeroized key is not a valid KEM
+	// private key and must never be used for decapsulation.
+	var zero DecapsulationKey
+	if *dk == zero {
+		return SharedKey{}, errors.New("mlkem: zeroized decapsulation key")
 	}
 
 	var circlPriv mlkem768.PrivateKey

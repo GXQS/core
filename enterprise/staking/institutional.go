@@ -8,6 +8,7 @@
 package staking
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"math/big"
@@ -72,14 +73,38 @@ type InstitutionalStake struct {
 
 // computeMerkleRoot returns a hash commitment over stake fields including the
 // current StakeAmount, so the root reflects any slashing modifications.
+//
+// Variable-length fields (InstitutionName, StakeAmount) are length-prefixed
+// with a big-endian uint64 to prevent ambiguous encodings where different
+// combinations of field values produce the same byte sequence.
 func (s *InstitutionalStake) computeMerkleRoot() [32]byte {
+	// lenBuf is reused across all length-prefix writes to avoid repeated
+	// stack allocations. It is overwritten with the correct value immediately
+	// before each append, so there is no risk of stale data.
+	var lenBuf [8]byte
 	var data []byte
-	data = append(data, []byte(s.InstitutionName)...)
+
+	// Length-prefix InstitutionName to prevent collision with ValidatorAddress.
+	nameBytes := []byte(s.InstitutionName)
+	binary.BigEndian.PutUint64(lenBuf[:], uint64(len(nameBytes)))
+	data = append(data, lenBuf[:]...)
+	data = append(data, nameBytes...)
+
+	// ValidatorAddress is fixed-size; no prefix needed.
 	data = append(data, s.ValidatorAddress[:]...)
+
 	// Include StakeAmount so the root reflects slashing.
 	if s.StakeAmount != nil {
-		data = append(data, s.StakeAmount.Bytes()...)
+		stakeBytes := s.StakeAmount.Bytes()
+		binary.BigEndian.PutUint64(lenBuf[:], uint64(len(stakeBytes)))
+		data = append(data, lenBuf[:]...)
+		data = append(data, stakeBytes...)
+	} else {
+		binary.BigEndian.PutUint64(lenBuf[:], 0)
+		data = append(data, lenBuf[:]...)
 	}
+
+	// MultiSigWallets are fixed-size addresses; no prefix needed.
 	for _, w := range s.MultiSigWallets {
 		data = append(data, w[:]...)
 	}
@@ -245,11 +270,18 @@ func (r *StakingRegistry) NotifyBlock(blockNum uint64) error {
 }
 
 // verifyEvidence checks the ML-DSA signature on the evidence payload.
+//
+// The signature is verified over SHA3-256(ValidatorAddress || EvidencePayload)
+// rather than EvidencePayload alone. Binding the ValidatorAddress into the
+// signed bytes prevents a replay attack where a valid (payload, signature)
+// pair is reused with a different ValidatorAddress to slash an innocent validator.
 func verifyEvidence(e *SlashEvidence) error {
 	if e == nil {
 		return ErrInvalidEvidence
 	}
-	if err := mldsa.Verify(&e.SubmitterPublicKey, e.EvidencePayload, e.EvidenceSignature); err != nil {
+	// Bind ValidatorAddress to prevent replay across different validators.
+	signedMsg := hash.SHA3256(e.ValidatorAddress[:], e.EvidencePayload)
+	if err := mldsa.Verify(&e.SubmitterPublicKey, signedMsg[:], e.EvidenceSignature); err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidEvidence, err)
 	}
 	return nil

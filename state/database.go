@@ -10,6 +10,7 @@ import (
 	"container/list"
 	"sync"
 
+	"github.com/gxqs/core/crypto/hash"
 	"github.com/gxqs/core/types"
 )
 
@@ -147,8 +148,9 @@ func (db *StateDB) Set(addr types.Address, state AccountState) {
 	db.cache.put(addr, state)
 }
 
-// Root returns the Merkle root of the current world state.
-func (db *StateDB) Root() [32]byte {
+// Root returns the Merkle root of the current world state as a hash.Digest32,
+// matching the return type of WorldState.Root().
+func (db *StateDB) Root() hash.Digest32 {
 	db.mu.Lock()
 	defer db.mu.Unlock()
 	return db.world.Root()
@@ -172,7 +174,13 @@ func (db *StateDB) FlushCache() {
 }
 
 // WorldState exposes the underlying WorldState for direct access when needed
-// (e.g. to generate Merkle proofs).
+// (e.g. to generate Merkle proofs or perform bulk mutations during block rollback).
+//
+// Concurrency contract: callers MUST NOT read from or write to the returned
+// WorldState concurrently with any StateDB method. Either hold db's lock
+// externally or ensure that no StateDB methods are called while the WorldState
+// is in use. Violating this contract causes data races on the underlying
+// account map and may result in stale cache entries.
 func (db *StateDB) WorldState() *WorldState {
 	return db.world
 }

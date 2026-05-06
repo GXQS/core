@@ -11,6 +11,7 @@ package mpc
 import (
 	"errors"
 	"fmt"
+	"sort"
 
 	"github.com/gxqs/core/crypto/hash"
 	"github.com/gxqs/core/crypto/mldsa"
@@ -61,12 +62,17 @@ type PartialSignature struct {
 
 // DistributedKeyGen simulates the distributed key-generation ceremony.
 // Each party contributes its public key; the aggregate key is the SHA3-256
-// commitment over the sorted party key bytes.
+// commitment over the party key bytes sorted by party ID (ascending).
+// Sorting ensures the KeyID is deterministic regardless of the order in
+// which Parties are listed in config.
 //
 // In a production deployment each party would independently generate a
 // key share and publish a zero-knowledge commitment; this implementation
 // captures the aggregation and verification logic.
 func DistributedKeyGen(config *MPCConfig) (*AggregatePublicKey, error) {
+	if config == nil {
+		return nil, errors.New("mpc: nil config")
+	}
 	if config.Threshold <= 0 {
 		return nil, errors.New("mpc: threshold must be positive")
 	}
@@ -75,9 +81,21 @@ func DistributedKeyGen(config *MPCConfig) (*AggregatePublicKey, error) {
 			config.Threshold, len(config.Parties))
 	}
 
-	keys := make([]*mldsa.PublicKey, len(config.Parties))
+	// Sort parties by ID for deterministic commitment regardless of input order.
+	sorted := make([]*PartyInfo, len(config.Parties))
+	copy(sorted, config.Parties)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].ID < sorted[j].ID })
+
+	// Reject duplicate party IDs.
+	for i := 1; i < len(sorted); i++ {
+		if sorted[i].ID == sorted[i-1].ID {
+			return nil, fmt.Errorf("mpc: duplicate party ID %d", sorted[i].ID)
+		}
+	}
+
+	keys := make([]*mldsa.PublicKey, len(sorted))
 	var commitment []byte
-	for i, p := range config.Parties {
+	for i, p := range sorted {
 		if p.SigningPublicKey == nil {
 			return nil, fmt.Errorf("mpc: party %d has nil signing public key", p.ID)
 		}
@@ -107,6 +125,9 @@ func ThresholdSign(
 	config *MPCConfig,
 	privKeys map[uint32]*mldsa.PrivateKey,
 ) ([]PartialSignature, error) {
+	if config == nil {
+		return nil, errors.New("mpc: nil config")
+	}
 	if len(privKeys) < config.Threshold {
 		return nil, fmt.Errorf("mpc: only %d parties available, need %d",
 			len(privKeys), config.Threshold)
@@ -117,9 +138,18 @@ func ThresholdSign(
 		if len(partials) >= config.Threshold {
 			break
 		}
+		if party == nil {
+			continue
+		}
+		if party.SigningPublicKey == nil {
+			return nil, fmt.Errorf("mpc: party %d has nil signing public key", party.ID)
+		}
 		priv, ok := privKeys[party.ID]
 		if !ok {
 			continue
+		}
+		if priv == nil {
+			return nil, fmt.Errorf("mpc: party %d has nil private key", party.ID)
 		}
 		sig, err := mldsa.Sign(priv, msg)
 		if err != nil {
@@ -145,7 +175,7 @@ func ThresholdSign(
 // VerifyThresholdSignature verifies that the provided partial signatures
 // constitute a valid t-of-n threshold signature over msg. It checks that:
 //
-//  1. At least Threshold partial signatures are present.
+//  1. agg is non-nil and at least Threshold partial signatures are present.
 //  2. Each partial signature verifies under the corresponding party's
 //     ML-DSA-65 public key.
 //  3. No party has contributed more than one partial signature.
@@ -155,6 +185,9 @@ func VerifyThresholdSignature(
 	agg *AggregatePublicKey,
 	parties []*PartyInfo,
 ) error {
+	if agg == nil {
+		return errors.New("mpc: nil aggregate key")
+	}
 	if len(partials) < agg.Threshold {
 		return fmt.Errorf("mpc: insufficient partial signatures: got %d, need %d",
 			len(partials), agg.Threshold)

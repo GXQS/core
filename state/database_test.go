@@ -3,6 +3,7 @@ package state_test
 import (
 	"testing"
 
+	"github.com/gxqs/core/crypto/hash"
 	"github.com/gxqs/core/state"
 	"github.com/gxqs/core/types"
 )
@@ -60,7 +61,7 @@ func TestStateDBRootConsistency(t *testing.T) {
 	if r1 != r2 {
 		t.Fatal("Root is not deterministic")
 	}
-	if r1 == ([32]byte{}) {
+	if r1 == (hash.Digest32{}) {
 		t.Fatal("Root should not be zero")
 	}
 }

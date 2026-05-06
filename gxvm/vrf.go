@@ -25,7 +25,7 @@ const CommitRevealDelay = 5
 type RandomnessCommitment struct {
 	// Commitment is the SHA3-256 hash of (secret || seed), where secret is
 	// derived from the validator's private key.
-	Commitment [32]byte
+	Commitment hash.Digest32
 	// Seed is the public input mixed into the commitment.
 	Seed [32]byte
 	// CommitBlock is the block height at which the commitment was recorded.
@@ -47,23 +47,35 @@ func deriveVRFSecret(privKey *mldsa.PrivateKey, seed [32]byte) []byte {
 // CommitRandomness creates a randomness commitment for the given seed at
 // commitBlock. The validator must call RevealRandomness after
 // commitBlock + CommitRevealDelay blocks have passed.
-func CommitRandomness(privKey *mldsa.PrivateKey, seed [32]byte, commitBlock uint64) *RandomnessCommitment {
+//
+// Returns an error if privKey is nil.
+func CommitRandomness(privKey *mldsa.PrivateKey, seed [32]byte, commitBlock uint64) (*RandomnessCommitment, error) {
+	if privKey == nil {
+		return nil, errors.New("gxvm: nil private key")
+	}
 	secret := deriveVRFSecret(privKey, seed)
 	commitment := hash.SHA3256(secret, seed[:])
 	return &RandomnessCommitment{
 		Commitment:  commitment,
 		Seed:        seed,
 		CommitBlock: commitBlock,
-	}
+	}, nil
 }
 
 // RevealRandomness reveals the committed randomness secret. It enforces the
 // commit-reveal delay: currentBlock must be at least
 // commitment.CommitBlock + CommitRevealDelay.
 //
-// Returns an error if the delay has not been satisfied or if the derived
+// Returns an error if rc or privKey is nil, if the delay has not been
+// satisfied, if the commitment has already been revealed, or if the derived
 // secret does not match the stored commitment.
 func RevealRandomness(rc *RandomnessCommitment, privKey *mldsa.PrivateKey, currentBlock uint64) error {
+	if rc == nil {
+		return errors.New("gxvm: nil commitment")
+	}
+	if privKey == nil {
+		return errors.New("gxvm: nil private key")
+	}
 	if currentBlock < rc.CommitBlock+CommitRevealDelay {
 		return errors.New("gxvm: reveal not allowed before commit-reveal delay has elapsed")
 	}

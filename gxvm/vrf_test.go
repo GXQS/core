@@ -23,7 +23,10 @@ func TestCommitRevealHappyPath(t *testing.T) {
 	var seed [32]byte
 	copy(seed[:], "test-seed-vrf-commit-reveal")
 
-	rc := gxvm.CommitRandomness(priv, seed, 100)
+	rc, err := gxvm.CommitRandomness(priv, seed, 100)
+	if err != nil {
+		t.Fatalf("CommitRandomness: %v", err)
+	}
 	if rc.Commitment == ([32]byte{}) {
 		t.Fatal("commitment should not be zero")
 	}
@@ -43,7 +46,10 @@ func TestCommitRevealHappyPath(t *testing.T) {
 func TestCommitRevealTooEarly(t *testing.T) {
 	priv := newTestKey(t, 0x02)
 	var seed [32]byte
-	rc := gxvm.CommitRandomness(priv, seed, 100)
+	rc, err := gxvm.CommitRandomness(priv, seed, 100)
+	if err != nil {
+		t.Fatalf("CommitRandomness: %v", err)
+	}
 
 	// Attempt reveal before CommitRevealDelay blocks.
 	if err := gxvm.RevealRandomness(rc, priv, 104); err == nil {
@@ -54,7 +60,10 @@ func TestCommitRevealTooEarly(t *testing.T) {
 func TestCommitRevealDoubleRevealRejected(t *testing.T) {
 	priv := newTestKey(t, 0x03)
 	var seed [32]byte
-	rc := gxvm.CommitRandomness(priv, seed, 10)
+	rc, err := gxvm.CommitRandomness(priv, seed, 10)
+	if err != nil {
+		t.Fatalf("CommitRandomness: %v", err)
+	}
 
 	if err := gxvm.RevealRandomness(rc, priv, 15); err != nil {
 		t.Fatalf("first reveal: %v", err)
@@ -74,9 +83,44 @@ func TestVerifyRevealNilReturnsFalse(t *testing.T) {
 func TestVerifyRevealWithoutRevealReturnsFalse(t *testing.T) {
 	priv := newTestKey(t, 0x04)
 	var seed [32]byte
-	rc := gxvm.CommitRandomness(priv, seed, 1)
+	rc, err := gxvm.CommitRandomness(priv, seed, 1)
+	if err != nil {
+		t.Fatalf("CommitRandomness: %v", err)
+	}
 	// Don't reveal – Reveal is nil.
 	if gxvm.VerifyReveal(rc) {
 		t.Fatal("VerifyReveal should return false when Reveal is nil")
+	}
+}
+
+// TestCommitRandomnessNilKeyReturnsError verifies that CommitRandomness returns
+// an error rather than panicking when privKey is nil.
+func TestCommitRandomnessNilKeyReturnsError(t *testing.T) {
+	var seed [32]byte
+	if _, err := gxvm.CommitRandomness(nil, seed, 1); err == nil {
+		t.Fatal("expected error for nil private key")
+	}
+}
+
+// TestRevealRandomnessNilCommitReturnsError verifies that RevealRandomness
+// returns an error rather than panicking when the commitment is nil.
+func TestRevealRandomnessNilCommitReturnsError(t *testing.T) {
+	priv := newTestKey(t, 0x05)
+	if err := gxvm.RevealRandomness(nil, priv, 99); err == nil {
+		t.Fatal("expected error for nil commitment")
+	}
+}
+
+// TestRevealRandomnessNilKeyReturnsError verifies that RevealRandomness returns
+// an error rather than panicking when privKey is nil.
+func TestRevealRandomnessNilKeyReturnsError(t *testing.T) {
+	priv := newTestKey(t, 0x06)
+	var seed [32]byte
+	rc, err := gxvm.CommitRandomness(priv, seed, 1)
+	if err != nil {
+		t.Fatalf("CommitRandomness: %v", err)
+	}
+	if err := gxvm.RevealRandomness(rc, nil, 99); err == nil {
+		t.Fatal("expected error for nil private key")
 	}
 }

@@ -2,9 +2,9 @@
 // for the GXQS consensus engine.
 //
 // During high-throughput consensus rounds, signature verification is the
-// dominant CPU cost. The SignatureVerifier distributes jobs across a pool of
-// goroutines, collecting the first error encountered and cancelling remaining
-// work to bound latency under Byzantine conditions.
+// dominant CPU cost. The SignatureVerifier distributes jobs across a bounded
+// pool of goroutines, collecting all errors encountered so that every invalid
+// vote is surfaced for forensic analysis.
 package consensus
 
 import (
@@ -14,11 +14,15 @@ import (
 	"github.com/gxqs/core/types"
 )
 
-// SignatureVerifier manages a pool of goroutines for parallel signature
-// verification. The zero value is usable and spawns one goroutine per job.
+// defaultWorkers is used when Workers ≤ 0.
+const defaultWorkers = 8
+
+// SignatureVerifier manages a bounded pool of goroutines for parallel signature
+// verification. Workers controls the maximum concurrency; if ≤ 0, defaultWorkers
+// is used.
 type SignatureVerifier struct {
-	// Workers is the maximum number of concurrent goroutines. If ≤ 0, one
-	// goroutine per job is used (bounded only by runtime scheduling).
+	// Workers is the maximum number of concurrent goroutines. If ≤ 0,
+	// defaultWorkers (8) is used.
 	Workers int
 }
 
@@ -39,30 +43,44 @@ type VoteVerifyJob struct {
 }
 
 // BatchVerifyVotes verifies a slice of (payload, PQCSignature, pubkey) triples
-// in parallel and returns an aggregated error containing all verification
-// failures encountered, or nil if every signature is valid.
+// using a bounded worker pool and returns an aggregated error containing all
+// verification failures encountered, or nil if every signature is valid.
 //
+// The concurrency is bounded by v.Workers (or defaultWorkers if ≤ 0).
 // Returning all failures (rather than only the first) preserves forensic
 // evidence of every invalid vote for audit and incident-response purposes.
-//
-// This is the primary entry point for batch-verifying pre-vote or pre-commit
-// message signatures received over the P2P network.
 func (v *SignatureVerifier) BatchVerifyVotes(jobs []VoteVerifyJob) error {
 	if len(jobs) == 0 {
 		return nil
 	}
 
-	errChan := make(chan error, len(jobs))
-	var wg sync.WaitGroup
+	workers := v.Workers
+	if workers <= 0 {
+		workers = defaultWorkers
+	}
+	if workers > len(jobs) {
+		workers = len(jobs)
+	}
 
-	for i := range jobs {
-		j := jobs[i]
+	errChan := make(chan error, len(jobs))
+	jobChan := make(chan VoteVerifyJob, len(jobs))
+
+	// Enqueue all jobs before spawning workers to avoid blocking.
+	for _, j := range jobs {
+		jobChan <- j
+	}
+	close(jobChan)
+
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			// verifyMLDSA is defined in bft.go (same consensus package).
-			if err := verifyMLDSA(j.Sig, j.Payload, j.RegisteredPubKeyBytes); err != nil {
-				errChan <- err
+			for j := range jobChan {
+				// verifyMLDSA is defined in bft.go (same consensus package).
+				if err := verifyMLDSA(j.Sig, j.Payload, j.RegisteredPubKeyBytes); err != nil {
+					errChan <- err
+				}
 			}
 		}()
 	}

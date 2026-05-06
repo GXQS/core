@@ -44,9 +44,16 @@ type StarkProof struct {
 // Prove generates a STARK proof that program executed correctly on
 // privateInputs, producing the public outputs encoded in publicInputs.
 //
-// The trace polynomial is committed with SHAKE-256 over 4-byte field elements.
+// publicInputs is the public statement being proved (e.g. the expected
+// output values or input/output pairs visible to the verifier). It is
+// included in the Fiat-Shamir transcript so that the proof is bound to
+// the specific public statement being proved. A proof generated for one
+// set of publicInputs cannot be replayed as a proof for different
+// publicInputs.
+//
+// The trace polynomial is committed with SHA3-256 over 4-byte field elements.
 // The FRI protocol reduces the degree in SecurityLevel rounds.
-func Prove(privateInputs, program []byte) (*StarkProof, error) {
+func Prove(privateInputs, publicInputs, program []byte) (*StarkProof, error) {
 	if len(program) == 0 {
 		return nil, errors.New("zkp: empty program")
 	}
@@ -54,14 +61,15 @@ func Prove(privateInputs, program []byte) (*StarkProof, error) {
 	// Step 1: Build an execution trace from the program.
 	trace := buildTrace(privateInputs, program)
 
-	// Step 2: Commit to the trace polynomial using SHAKE-256 leaves.
+	// Step 2: Commit to the trace polynomial using SHA3-256 leaves.
 	merkleRoot, leaves := commitTrace(trace)
 
 	// Step 3: Run the FRI protocol to produce degree-reduction commitments.
 	commitments, finalPoly := friCommit(leaves)
 
-	// Step 4: Sample query positions from the Fiat-Shamir transcript.
-	queries := sampleQueries(merkleRoot, commitments, SecurityLevel)
+	// Step 4: Sample query positions from the Fiat-Shamir transcript,
+	// binding the queries to both the proof internals and publicInputs.
+	queries := sampleQueries(merkleRoot, commitments, publicInputs, SecurityLevel)
 
 	// Step 5: Open the queried leaf positions with Merkle proofs.
 	queryLeaves, queryProofs := openLeaves(leaves, queries)
@@ -77,7 +85,8 @@ func Prove(privateInputs, program []byte) (*StarkProof, error) {
 }
 
 // Verify checks that proof is a valid STARK proof for publicInputs.
-// It re-derives the Fiat-Shamir challenge queries and verifies all Merkle paths.
+// It re-derives the Fiat-Shamir challenge queries (binding them to publicInputs)
+// and verifies all Merkle paths.
 func Verify(proof *StarkProof, publicInputs []byte) bool {
 	if proof == nil {
 		return false
@@ -86,8 +95,9 @@ func Verify(proof *StarkProof, publicInputs []byte) bool {
 		return false
 	}
 
-	// Re-derive query positions from the public transcript.
-	expectedQueries := sampleQueries(proof.MerkleRoot, proof.Commitments, SecurityLevel)
+	// Re-derive query positions from the public transcript, including
+	// publicInputs so that the queries are bound to the specific statement.
+	expectedQueries := sampleQueries(proof.MerkleRoot, proof.Commitments, publicInputs, SecurityLevel)
 	for i, q := range proof.Queries {
 		if q != expectedQueries[i] {
 			return false
@@ -121,7 +131,7 @@ func buildTrace(privateInputs, program []byte) []uint32 {
 	return trace
 }
 
-// commitTrace hashes each field element with SHAKE-256 and builds a Merkle tree.
+// commitTrace hashes each field element with SHA3-256 and builds a Merkle tree.
 func commitTrace(trace []uint32) ([32]byte, [][32]byte) {
 	leaves := make([][32]byte, len(trace))
 	for i, v := range trace {
@@ -159,13 +169,18 @@ func friCommit(leaves [][32]byte) ([][32]byte, []byte) {
 }
 
 // sampleQueries uses the Fiat-Shamir heuristic to derive query positions
-// from the transcript (merkleRoot || commitments).
-func sampleQueries(root [32]byte, commitments [][32]byte, count int) []uint64 {
+// from the transcript (merkleRoot || commitments || publicInputs).
+// Including publicInputs binds the queries to the specific public statement
+// being proved, preventing proof reuse across different public inputs.
+func sampleQueries(root [32]byte, commitments [][32]byte, publicInputs []byte, count int) []uint64 {
 	var transcript []byte
 	transcript = append(transcript, root[:]...)
 	for _, c := range commitments {
 		transcript = append(transcript, c[:]...)
 	}
+	// Bind the transcript to the public inputs so proofs are
+	// statement-specific and cannot be replayed for different publicInputs.
+	transcript = append(transcript, publicInputs...)
 	expanded := hash.SHAKE256(count*8, transcript)
 	queries := make([]uint64, count)
 	for i := range queries {
