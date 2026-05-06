@@ -208,6 +208,8 @@ func TestNotifyBlockStaleRejected(t *testing.T) {
 		t.Fatalf("NotifyBlock(5) idempotent: %v", err)
 	}
 }
+
+// TestSlashCircuitBreakerResetsOnNewBlock verifies that the per-block slash
 // counter resets when a new block number is provided.
 func TestSlashCircuitBreakerResetsOnNewBlock(t *testing.T) {
 	reg := staking.NewStakingRegistry()
