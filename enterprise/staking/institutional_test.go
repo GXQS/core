@@ -157,18 +157,20 @@ func TestSlashCircuitBreakerTriggered(t *testing.T) {
 		StakeAmount:      big.NewInt(1_000_000),
 	})
 
+	// Slash twice in block 42 (bringing total to ~9.75%, within limit).
 	ev1 := buildEvidence(t, *addr, submitterPriv, submitterPub, []byte("evidence-1"))
-	if _, err := reg.Slash(ev1, 5); err != nil {
+	if _, err := reg.Slash(ev1, 42); err != nil {
 		t.Fatalf("first slash should succeed: %v", err)
 	}
 
 	ev2 := buildEvidence(t, *addr, submitterPriv, submitterPub, []byte("evidence-2"))
-	if _, err := reg.Slash(ev2, 5); err != nil {
+	if _, err := reg.Slash(ev2, 42); err != nil {
 		t.Fatalf("second slash should succeed: %v", err)
 	}
 
+	// Third slash in the same block 42 exceeds the 10% per-block limit.
 	ev3 := buildEvidence(t, *addr, submitterPriv, submitterPub, []byte("evidence-3"))
-	if _, err := reg.Slash(ev3, 5); err == nil {
+	if _, err := reg.Slash(ev3, 42); err == nil {
 		t.Fatal("expected circuit breaker error on third slash in same block")
 	}
 }
