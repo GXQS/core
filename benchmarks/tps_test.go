@@ -6,6 +6,7 @@
 package benchmarks
 
 import (
+	"encoding/binary"
 	"testing"
 
 	"github.com/gxqs/core/crypto/mldsa"
@@ -80,8 +81,10 @@ func BenchmarkTPS(b *testing.B) {
 	b.ResetTimer()
 
 	for i := 0; i < b.N; i++ {
+		var to types.Address
+		binary.BigEndian.PutUint64(to[:8], uint64(i))
 		tx, err := senderWallet.BuildAndSign(&wallet.TxInput{
-			To:       types.Address{byte(i), byte(i >> 8), byte(i >> 16), byte(i >> 24)},
+			To:       to,
 			Value:    0,
 			GasLimit: 21_000,
 			GasPrice: 1,
