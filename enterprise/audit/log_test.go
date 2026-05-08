@@ -10,6 +10,9 @@ import (
 )
 
 func TestAuditLogAppendAndVerify(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping: SLH-DSA signing is too slow under -race/-short")
+	}
 	kp, err := slhdsa.GenerateKey(nil)
 	if err != nil {
 		t.Fatalf("GenerateKey: %v", err)
@@ -78,6 +81,9 @@ func TestAuditLogVerifyIntegrityEmpty(t *testing.T) {
 }
 
 func TestAuditLogVerifyIntegrityValid(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping: SLH-DSA signing is too slow under -race/-short")
+	}
 	kp, err := slhdsa.GenerateKey(nil)
 	if err != nil {
 		t.Fatalf("GenerateKey: %v", err)
@@ -103,6 +109,9 @@ func TestAuditLogVerifyIntegrityValid(t *testing.T) {
 // TestAuditLogVerifyIntegrityTamperedMetadata verifies that mutating an
 // entry's Metadata after appending is detected by VerifyIntegrity.
 func TestAuditLogVerifyIntegrityTamperedMetadata(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping: SLH-DSA signing is too slow under -race/-short")
+	}
 	kp, err := slhdsa.GenerateKey(nil)
 	if err != nil {
 		t.Fatalf("GenerateKey: %v", err)
@@ -132,6 +141,9 @@ func TestAuditLogVerifyIntegrityTamperedMetadata(t *testing.T) {
 // TestAuditLogVerifyIntegrityTamperedSignature verifies that corrupting an
 // entry's QCSignature is detected by VerifyIntegrity.
 func TestAuditLogVerifyIntegrityTamperedSignature(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping: SLH-DSA signing is too slow under -race/-short")
+	}
 	kp, err := slhdsa.GenerateKey(nil)
 	if err != nil {
 		t.Fatalf("GenerateKey: %v", err)

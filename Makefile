@@ -38,7 +38,10 @@ test:
 	$(GO) test $(TESTFLAGS) ./...
 
 ## test-race: alias for test (TESTFLAGS already includes -race)
-test-race: test
+## Passes -short to skip SLH-DSA signing tests that are impractically slow
+## under the race detector (SPHINCS+ takes >120 s/sign with instrumentation).
+test-race:
+	$(GO) test $(TESTFLAGS) -short ./...
 
 ## vet: run go vet on all packages
 vet:
