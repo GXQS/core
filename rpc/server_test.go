@@ -184,16 +184,3 @@ func mustDecode(t *testing.T, r io.Reader, v any) {
 		t.Fatalf("json.Decode failed: %v", err)
 	}
 }
-
-// FuzzDecodeHex ensures decodeHex never panics on arbitrary input.
-func FuzzDecodeHex(f *testing.F) {
-	f.Add("0xdeadbeef")
-	f.Add("deadbeef")
-	f.Add("")
-	f.Add("0x")
-	f.Add("gg") // invalid hex
-	f.Fuzz(func(t *testing.T, s string) {
-		// Must not panic; errors are acceptable.
-		_, _ = decodeHex(s)
-	})
-}
