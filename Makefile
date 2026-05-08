@@ -15,7 +15,7 @@ GO       ?= go
 GOFLAGS  ?=
 TESTFLAGS ?= -timeout 600s -race -count=1
 
-.PHONY: all build build-beta test vet bench run stress-pqc clean
+.PHONY: all build build-beta test test-race vet bench ci-bench-gate run stress-pqc clean
 
 all: build
 
@@ -37,6 +37,9 @@ build-beta:
 test:
 	$(GO) test $(TESTFLAGS) ./...
 
+## test-race: alias for test (TESTFLAGS already includes -race)
+test-race: test
+
 ## vet: run go vet on all packages
 vet:
 	$(GO) vet ./...
@@ -47,6 +50,10 @@ bench:
 		./benchmarks/... \
 		./crypto/... \
 		./consensus/...
+
+## ci-bench-gate: run BenchmarkTPS and fail if throughput < MIN_TPS (default 50 tx/s)
+ci-bench-gate:
+	@bash scripts/bench_gate.sh
 
 ## run: start a single-node validator on default ports
 run: build
