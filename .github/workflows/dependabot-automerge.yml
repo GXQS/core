@@ -1,0 +1,35 @@
+# Automatically enables auto-merge for Dependabot pull requests once all
+# required status checks pass and branch protections are satisfied.
+#
+# Safety notes:
+# - Uses `pull_request_target` so the workflow runs in the context of the BASE
+#   branch, not the potentially-untrusted contributor branch.  This means the
+#   workflow token never has write access to untrusted code.
+# - Restricted to `dependabot[bot]` actor only; any other actor is ignored.
+# - Only `pull_request_target` with `opened` / `synchronize` / `reopened`
+#   events are handled, matching the lifecycle of a normal Dependabot PR.
+# - `contents: write` and `pull-requests: write` are the minimum permissions
+#   required to call `gh pr merge --auto`; no other permissions are granted.
+# - Auto-merge respects branch-protection rules: GitHub will not actually
+#   merge until ALL required checks are green and all required reviews are
+#   approved.
+name: Dependabot auto-merge
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  auto-merge:
+    runs-on: ubuntu-latest
+    if: github.actor == 'dependabot[bot]'
+    steps:
+      - name: Enable auto-merge for Dependabot PR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: gh pr merge --auto --squash "$PR_URL"

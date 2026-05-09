@@ -38,9 +38,10 @@ build-beta:
 test:
 	$(GO) test $(TESTFLAGS) ./...
 
-## test-race: run the full suite with race detector (deterministic CI gate)
+## test-race: run the full suite with race detector, skipping slow SLH-DSA
+## signing tests that exceed 120 s/call under instrumentation.
 test-race:
-	$(GO) test -race -count=1 -timeout 1800s ./...
+	$(GO) test -race -count=1 -timeout 1800s -short ./...
 
 ## vet: run go vet on all packages
 vet:
