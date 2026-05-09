@@ -7,6 +7,7 @@ import (
 	"github.com/gxqs/core/node"
 	"github.com/gxqs/core/state"
 	"github.com/gxqs/core/types"
+	"github.com/gxqs/core/wallet"
 )
 
 func buildNodeConfig(t *testing.T, seed byte) node.Config {
@@ -160,6 +161,54 @@ func TestNodeCommitBlockWrongStateRoot(t *testing.T) {
 	// Node height must remain 0 after the failed commit (state rolled back).
 	if n.Height() != 0 {
 		t.Fatalf("node height should remain 0 after failed commit, got %d", n.Height())
+	}
+}
+
+func TestDryRunStateRootIsDeterministicAndNonMutating(t *testing.T) {
+	cfg := buildNodeConfig(t, 0x04)
+	n, err := node.NewNode(cfg)
+	if err != nil {
+		t.Fatalf("NewNode: %v", err)
+	}
+
+	w, err := wallet.Generate(1, nil)
+	if err != nil {
+		t.Fatalf("wallet.Generate: %v", err)
+	}
+	tx, err := w.BuildAndSign(&wallet.TxInput{
+		To:       cfg.SelfAddress,
+		Value:    0,
+		GasLimit: 21_000,
+		GasPrice: 0,
+	})
+	if err != nil {
+		t.Fatalf("BuildAndSign: %v", err)
+	}
+
+	beforeRoot := n.StateRoot()
+	dryRoot := n.DryRunStateRoot([]*types.Transaction{tx})
+
+	if got := n.StateRoot(); got != beforeRoot {
+		t.Fatalf("DryRunStateRoot mutated world state: before=%s after=%s", beforeRoot.Hex(), got.Hex())
+	}
+	if n.Height() != 0 {
+		t.Fatalf("DryRunStateRoot mutated chain height: got %d want 0", n.Height())
+	}
+
+	genesis := n.LatestBlock()
+	blk := types.NewBlock(types.BlockHeader{
+		ChainID:         1,
+		Height:          1,
+		ParentID:        genesis.Header.ID(),
+		ProposerAddress: cfg.SelfAddress,
+	}, []*types.Transaction{tx})
+	blk.Header.StateRoot = dryRoot
+
+	if err := n.CommitBlock(blk); err != nil {
+		t.Fatalf("CommitBlock with DryRunStateRoot: %v", err)
+	}
+	if got := n.StateRoot(); got != dryRoot {
+		t.Fatalf("committed root mismatch: got %s want %s", got.Hex(), dryRoot.Hex())
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gxqs/core/state"
@@ -155,6 +156,38 @@ func TestPublishEvent(t *testing.T) {
 	srv, _, _ := newTestServer(t)
 	// Just verify Publish doesn't panic with no subscribers.
 	srv.Publish([]byte(`{"type":"block","height":1}`))
+}
+
+func TestHealthAndReady(t *testing.T) {
+	srv, _, _ := newTestServer(t)
+	resp := doGet(t, srv, "/healthz")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for /healthz, got %d", resp.StatusCode)
+	}
+	resp = doGet(t, srv, "/readyz")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for /readyz, got %d", resp.StatusCode)
+	}
+}
+
+func TestMetricsEndpoint(t *testing.T) {
+	srv, _, _ := newTestServer(t)
+	srv.Publish([]byte(`{"event":"x"}`))
+	resp := doGet(t, srv, "/metrics")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for /metrics, got %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read body: %v", err)
+	}
+	s := string(body)
+	if !strings.Contains(s, "gxqs_rpc_event_publishes_total") {
+		t.Fatalf("expected event metrics in response: %s", s)
+	}
+	if !strings.Contains(s, "gxqs_rpc_submit_tx_requests_total") {
+		t.Fatalf("expected submit metrics in response: %s", s)
+	}
 }
 
 func TestDecodeHex(t *testing.T) {

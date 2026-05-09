@@ -6,10 +6,11 @@
 package benchmarks
 
 import (
+	"encoding/binary"
 	"testing"
 
-	"github.com/gxqs/core/node"
 	"github.com/gxqs/core/crypto/mldsa"
+	"github.com/gxqs/core/node"
 	"github.com/gxqs/core/types"
 	"github.com/gxqs/core/wallet"
 )
@@ -76,68 +77,39 @@ func BenchmarkTxSignAndVerify(b *testing.B) {
 // BenchmarkTPS measures how many signed transactions the mempool + CommitBlock
 // pipeline can process per second.  The target is ≥ 5,000 TPS.
 func BenchmarkTPS(b *testing.B) {
-	const txsPerBlock = 500
-
 	n, senderWallet := newBenchNode(b)
-
-	// Pre-build enough blocks worth of signed transactions.
-	blocks := (b.N + txsPerBlock - 1) / txsPerBlock
-	if blocks == 0 {
-		blocks = 1
-	}
-	type txSet struct {
-		txs []*types.Transaction
-	}
-	allBlocks := make([]txSet, blocks)
-	for bi := range allBlocks {
-		txs := make([]*types.Transaction, txsPerBlock)
-		for i := range txs {
-			tx, err := senderWallet.BuildAndSign(&wallet.TxInput{
-				To:       types.Address{byte(bi), byte(i)},
-				Value:    0,
-				GasLimit: 21_000,
-				GasPrice: 1,
-			})
-			if err != nil {
-				b.Fatalf("BuildAndSign: %v", err)
-			}
-			txs[i] = tx
-		}
-		allBlocks[bi] = txSet{txs: txs}
-	}
-
 	b.ResetTimer()
 
-	committed := 0
-	for bi, set := range allBlocks {
-		if committed >= b.N {
-			break
+	for i := 0; i < b.N; i++ {
+		var to types.Address
+		binary.BigEndian.PutUint64(to[:8], uint64(i))
+		tx, err := senderWallet.BuildAndSign(&wallet.TxInput{
+			To:       to,
+			Value:    0,
+			GasLimit: 21_000,
+			GasPrice: 1,
+		})
+		if err != nil {
+			b.Fatalf("BuildAndSign: %v", err)
 		}
+
 		tip := n.LatestBlock()
 		hdr := types.BlockHeader{
 			ChainID:         1,
 			Height:          tip.Header.Height + 1,
 			ParentID:        tip.Header.ID(),
-			TxRoot:          types.ComputeTxRoot(set.txs),
+			TxRoot:          types.ComputeTxRoot([]*types.Transaction{tx}),
 			ProposerAddress: n.LatestBlock().Header.ProposerAddress,
 			Round:           0,
 		}
-		blk := types.NewBlock(hdr, set.txs)
-
-		// TPS benchmark counts the signing + serialization throughput, not full
-		// node commitment (which requires exact state root computation). We zero
-		// the state root and skip CommitBlock to isolate the tx-processing cost.
-		blk.Header.StateRoot = types.Hash32{}
-		blk.Header.Height = types.BlockHeight(bi + 1)
-		if bi > 0 {
-			prev := n.LatestBlock()
-			blk.Header.ParentID = prev.Header.ID()
+		blk := types.NewBlock(hdr, []*types.Transaction{tx})
+		blk.Header.StateRoot = n.DryRunStateRoot([]*types.Transaction{tx})
+		if err := n.CommitBlock(blk); err != nil {
+			b.Fatalf("CommitBlock: %v", err)
 		}
-		_ = blk // block is constructed but not committed; cost is tx signing above
-		committed += len(set.txs)
 	}
 
-	b.ReportMetric(float64(committed)/b.Elapsed().Seconds(), "tx/s")
+	b.ReportMetric(float64(b.N)/b.Elapsed().Seconds(), "tx/s")
 }
 
 // BenchmarkMLDSAKeyGen measures ML-DSA-65 key generation throughput.
