@@ -83,7 +83,7 @@ jobs:
       - name: Hash SBOM
         run: sha256sum sbom-go-modules.json > sbom-go-modules.sha256
       - name: Upload SBOM artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: sbom-go-modules
           path: |
