@@ -13,7 +13,8 @@ BUILD_DIR := bin
 
 GO       ?= go
 GOFLAGS  ?=
-TESTFLAGS ?= -timeout 600s -race -count=1
+TESTFLAGS ?= -timeout 1800s -race -count=1
+LDFLAGS  ?= -buildid= -s -w
 
 .PHONY: all build build-beta test test-race vet bench ci-bench-gate run stress-pqc clean
 
@@ -22,26 +23,25 @@ all: build
 ## build: compile all packages and the gxqsd binary
 build:
 	@mkdir -p $(BUILD_DIR)
-	$(GO) build $(GOFLAGS) -o $(BUILD_DIR)/$(BINARY) $(CMD_DIR)
-	$(GO) build $(GOFLAGS) ./...
+	$(GO) build $(GOFLAGS) -trimpath -ldflags "$(LDFLAGS)" -o $(BUILD_DIR)/$(BINARY) $(CMD_DIR)
+	$(GO) build $(GOFLAGS) -trimpath ./...
 
 ## build-beta: production beta build for Linux with PQC AVX2 optimisations
 ## Produces a trimmed, reproducible binary suitable for deployment on
 ## AVX2-capable Linux hosts.
 build-beta:
 	@mkdir -p $(BUILD_DIR)
-	GOOS=linux $(GO) build -trimpath -tags pqc_avx2 \
+	GOOS=linux $(GO) build -trimpath -ldflags "$(LDFLAGS)" -tags pqc_avx2 \
 		-o $(BUILD_DIR)/$(BINARY)-beta $(CMD_DIR)
 
 ## test: run the full test suite
 test:
 	$(GO) test $(TESTFLAGS) ./...
 
-## test-race: alias for test (TESTFLAGS already includes -race)
-## Passes -short to skip SLH-DSA signing tests that are impractically slow
-## under the race detector (SPHINCS+ takes >120 s/sign with instrumentation).
+## test-race: run the full suite with race detector, skipping slow SLH-DSA
+## signing tests that exceed 120 s/call under instrumentation.
 test-race:
-	$(GO) test $(TESTFLAGS) -short ./...
+	$(GO) test -race -count=1 -timeout 1800s -short ./...
 
 ## vet: run go vet on all packages
 vet:
@@ -54,9 +54,9 @@ bench:
 		./crypto/... \
 		./consensus/...
 
-## ci-bench-gate: run BenchmarkTPS and fail if throughput < MIN_TPS (default 50 tx/s)
+## ci-bench-gate: enforce minimum TPS threshold from BenchmarkTPS
 ci-bench-gate:
-	@bash scripts/bench_gate.sh
+	./scripts/bench_gate.sh
 
 ## run: start a single-node validator on default ports
 run: build

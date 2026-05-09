@@ -63,7 +63,7 @@ jobs:
           go-version-file: go.mod
           cache: true
       - name: Fuzz decode smoke
-        run: go test ./rpc -run=^$$ -fuzz=FuzzDecodeHex -fuzztime=10s
+        run: go test ./rpc -run='^$' -fuzz=FuzzDecodeHex -fuzztime=10s
 
   vuln-and-sbom:
     runs-on: ubuntu-latest
