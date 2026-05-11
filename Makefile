@@ -38,10 +38,11 @@ build-beta:
 test:
 	$(GO) test $(TESTFLAGS) ./...
 
-## test-race: run the full suite with race detector, skipping slow SLH-DSA
-## signing tests that exceed 120 s/call under instrumentation.
+## test-race: run tests in race mode with -short for CI-friendly runtime
+## Passes -short to skip SLH-DSA signing tests that are impractically slow
+## under the race detector (SPHINCS+ takes >120 s/sign with instrumentation).
 test-race:
-	$(GO) test -race -count=1 -timeout 1800s -short ./...
+	$(GO) test $(TESTFLAGS) -race -short ./...
 
 ## vet: run go vet on all packages
 vet:
