@@ -176,7 +176,22 @@ make run            # starts gxqsd with validator on 127.0.0.1:8545 (RPC)
 
 ```sh
 make bench          # runs TPS + crypto benchmarks
+make ci-bench-gate  # enforces minimum TPS regression gate used by CI
 ```
+
+### Health / Readiness / Metrics
+
+When `gxqsd` is running with RPC enabled:
+
+- `GET /healthz` → process liveness
+- `GET /readyz` → dependency readiness
+- `GET /metrics` → Prometheus text metrics for RPC/event counters
+
+### Container + Kubernetes
+
+- Docker image: `Dockerfile` (multi-stage, distroless runtime)
+- Local stack: `docker-compose.yml`
+- Kubernetes baseline manifests: `deploy/k8s/deployment.yaml`, `deploy/k8s/service.yaml`
 
 ---
 

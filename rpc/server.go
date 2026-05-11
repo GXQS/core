@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gxqs/core/state"
@@ -57,6 +58,18 @@ type Server struct {
 	// Event broker for SubscribeEvents.
 	mu          sync.Mutex
 	subscribers map[chan []byte]struct{}
+
+	metrics rpcMetrics
+}
+
+type rpcMetrics struct {
+	submitTxRequests  atomic.Uint64
+	submitTxErrors    atomic.Uint64
+	getBlockRequests  atomic.Uint64
+	getStateRequests  atomic.Uint64
+	eventPublishes    atomic.Uint64
+	eventDrops        atomic.Uint64
+	activeSubscribers atomic.Int64
 }
 
 // Config holds runtime configuration for the RPC server.
@@ -118,12 +131,14 @@ func (s *Server) Addr() string { return s.httpSrv.Addr }
 
 // Publish sends an event to all active SSE subscribers.
 func (s *Server) Publish(event []byte) {
+	s.metrics.eventPublishes.Add(1)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for ch := range s.subscribers {
 		select {
 		case ch <- event:
 		default: // drop if subscriber is slow
+			s.metrics.eventDrops.Add(1)
 		}
 	}
 }
@@ -134,6 +149,9 @@ func (s *Server) registerRoutes(cfg Config) {
 	s.mux.HandleFunc("/block/", s.handleGetBlock)
 	s.mux.HandleFunc("/state/", s.handleGetState)
 	s.mux.HandleFunc("/events", s.handleSubscribeEvents)
+	s.mux.HandleFunc("/healthz", s.handleHealth)
+	s.mux.HandleFunc("/readyz", s.handleReady)
+	s.mux.HandleFunc("/metrics", s.handleMetrics)
 }
 
 // limitBody is middleware that caps the request body size.
@@ -179,24 +197,29 @@ type SubmitTxResponse struct {
 
 // handleSubmitTx handles POST /tx.
 func (s *Server) handleSubmitTx(w http.ResponseWriter, r *http.Request) {
+	s.metrics.submitTxRequests.Add(1)
 	if r.Method != http.MethodPost {
+		s.metrics.submitTxErrors.Add(1)
 		writeError(w, http.StatusMethodNotAllowed, "use POST")
 		return
 	}
 
 	var req SubmitTxRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		s.metrics.submitTxErrors.Add(1)
 		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
 		return
 	}
 
 	tx, err := decodeTxRequest(&req)
 	if err != nil {
+		s.metrics.submitTxErrors.Add(1)
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
 	if err := s.submitter.AddTransaction(tx); err != nil {
+		s.metrics.submitTxErrors.Add(1)
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
@@ -268,6 +291,7 @@ type BlockResponse struct {
 
 // handleGetBlock handles GET /block/:height.
 func (s *Server) handleGetBlock(w http.ResponseWriter, r *http.Request) {
+	s.metrics.getBlockRequests.Add(1)
 	if r.Method != http.MethodGet {
 		writeError(w, http.StatusMethodNotAllowed, "use GET")
 		return
@@ -324,6 +348,7 @@ type AccountStateResponse struct {
 
 // handleGetState handles GET /state/:addr.
 func (s *Server) handleGetState(w http.ResponseWriter, r *http.Request) {
+	s.metrics.getStateRequests.Add(1)
 	if r.Method != http.MethodGet {
 		writeError(w, http.StatusMethodNotAllowed, "use GET")
 		return
@@ -362,11 +387,13 @@ func (s *Server) handleSubscribeEvents(w http.ResponseWriter, r *http.Request) {
 	ch := make(chan []byte, eventChannelBufferSize)
 	s.mu.Lock()
 	s.subscribers[ch] = struct{}{}
+	s.metrics.activeSubscribers.Add(1)
 	s.mu.Unlock()
 
 	defer func() {
 		s.mu.Lock()
 		delete(s.subscribers, ch)
+		s.metrics.activeSubscribers.Add(-1)
 		s.mu.Unlock()
 	}()
 
@@ -379,6 +406,50 @@ func (s *Server) handleSubscribeEvents(w http.ResponseWriter, r *http.Request) {
 			flusher.Flush()
 		}
 	}
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "use GET")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "use GET")
+		return
+	}
+	if s.chain == nil || s.stateDB == nil || s.submitter == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "not-ready"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
+}
+
+func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "use GET")
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+	_, _ = fmt.Fprintf(w,
+		"gxqs_rpc_submit_tx_requests_total %d\n"+
+			"gxqs_rpc_submit_tx_errors_total %d\n"+
+			"gxqs_rpc_get_block_requests_total %d\n"+
+			"gxqs_rpc_get_state_requests_total %d\n"+
+			"gxqs_rpc_event_publishes_total %d\n"+
+			"gxqs_rpc_event_drops_total %d\n"+
+			"gxqs_rpc_event_subscribers %d\n",
+		s.metrics.submitTxRequests.Load(),
+		s.metrics.submitTxErrors.Load(),
+		s.metrics.getBlockRequests.Load(),
+		s.metrics.getStateRequests.Load(),
+		s.metrics.eventPublishes.Load(),
+		s.metrics.eventDrops.Load(),
+		s.metrics.activeSubscribers.Load(),
+	)
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────

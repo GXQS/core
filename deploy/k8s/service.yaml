@@ -1,0 +1,17 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: gxqsd
+  labels:
+    app: gxqsd
+spec:
+  selector:
+    app: gxqsd
+  ports:
+    - name: rpc
+      port: 8545
+      targetPort: rpc
+    - name: p2p
+      port: 9000
+      targetPort: p2p
+  type: ClusterIP
