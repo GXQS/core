@@ -1,8 +1,10 @@
 // GXQS WalletService — API contract for the Wallet application.
 //
-// The Wallet is a READ-ONLY consumer of Core's authority.
-// It may submit transactions and query state, but it does NOT participate in
+// The Wallet is a consumer of Core's authority.  It may submit transactions
+// to the mempool and query chain state, but it does NOT participate in
 // consensus and does NOT define its own protocol types.
+// "Read-only with respect to consensus" means the Wallet has no block
+// production or validator authority; it can only observe and submit.
 //
 // All types used here are imported from the canonical schemas in the parent
 // directory.  The Wallet MUST NOT redefine these types.
