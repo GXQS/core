@@ -1,6 +1,6 @@
 # Quantum Blockchain GXQS  
 ### Ultra‑Lightweight • Quantum‑Safe • High‑Throughput L1 for the Post‑Quantum Era
-
+[![CI](https://github.com/GXQS/core/actions/workflows/ci.yml/badge.svg)](https://github.com/GXQS/core/actions/workflows/ci.yml)
 ---
 
 ## 📘 Introduction
